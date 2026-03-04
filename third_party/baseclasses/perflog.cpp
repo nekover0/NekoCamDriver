@@ -222,6 +222,7 @@ PerflogInitialize (
 
     if (_RegisterTraceGuids == NULL ||
         _UnregisterTraceGuids == NULL ||
+        _GetTraceLoggerHandle == NULL ||
         _GetTraceEnableLevel == NULL ||
         _GetTraceEnableFlags == NULL ||
         _TraceEvent == NULL) {

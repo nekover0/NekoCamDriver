@@ -748,6 +748,11 @@ MMRESULT CompatibleTimeSetEvent( UINT uDelay, UINT uResolution, __in LPTIMECALLB
 
 bool TimeKillSynchronousFlagAvailable( void )
 {
+#if defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0501)
+    // TIME_KILL_SYNCHRONOUS is available on Windows XP and later.
+    // Any target >= XP can use it unconditionally.
+    return true;
+#else
     OSVERSIONINFO osverinfo;
 
     osverinfo.dwOSVersionInfoSize = sizeof(osverinfo);
@@ -764,6 +769,7 @@ bool TimeKillSynchronousFlagAvailable( void )
     }
 
     return false;
+#endif
 }
 
 

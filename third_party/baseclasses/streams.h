@@ -51,14 +51,9 @@
 #endif   
 #endif
 
-///////////////////////////////////////////////////////////////////////////
-// The following definitions come from the Platform SDK and are required if
-// the applicaiton is being compiled with the headers from Visual C++ 6.0.
-/////////////////////////////////////////////////// ////////////////////////
-#ifndef InterlockedExchangePointer
-	#define InterlockedExchangePointer(Target, Value) \
-   (PVOID)InterlockedExchange((PLONG)(Target), (LONG)(Value))
-#endif
+// BUG-02 FIX: Removed legacy InterlockedExchangePointer fallback macro.
+// The original macro cast through (PLONG)/(LONG), truncating 64-bit pointers on x64.
+// InterlockedExchangePointer is available in all supported Windows SDKs.
 
 #ifndef _WAVEFORMATEXTENSIBLE_
 #define _WAVEFORMATEXTENSIBLE_

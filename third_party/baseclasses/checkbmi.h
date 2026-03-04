@@ -60,6 +60,10 @@ __success(return != 0) __inline BOOL ValidateBitmapInfoHeader(
         return FALSE;
     }
 
+    // abs(INT_MIN) is undefined behavior - reject invalid height
+    if (pbmi->biHeight == INT_MIN) {
+        return FALSE;
+    }
     // Strictly speaking abs can overflow so cast explicitly to DWORD
     dwHeight = (DWORD)abs(pbmi->biHeight);
 
@@ -104,6 +108,10 @@ __success(return != 0) __inline BOOL ValidateBitmapInfoHeader(
         if (pbmi->biSizeImage != 0) {
             DWORD dwBits = (DWORD)pbmi->biWidth * (DWORD)pbmi->biBitCount;
             DWORD dwWidthInBytes = ((DWORD)((dwBits+31) & (~31)) / 8);
+            // abs(INT_MIN) is undefined behavior - reject invalid height
+            if (pbmi->biHeight == INT_MIN) {
+                return FALSE;
+            }
             DWORD dwTotalSize = (DWORD)abs(pbmi->biHeight) * dwWidthInBytes;
             if (dwTotalSize > pbmi->biSizeImage) {
                 return FALSE;
