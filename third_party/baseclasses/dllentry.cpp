@@ -308,14 +308,37 @@ _DllEntryPoint(
     	    // The platform identifier is used to work out whether
     	    // full unicode support is available or not.  Hence the
     	    // default will be the lowest common denominator - i.e. N/A
-                g_amPlatform = VER_PLATFORM_WIN32_WINDOWS; // win95 assumed in case GetVersionEx fails
-    
-                g_osInfo.dwOSVersionInfoSize = sizeof(g_osInfo);
-                if (GetVersionEx(&g_osInfo)) {
-            	g_amPlatform = g_osInfo.dwPlatformId;
-    	    } else {
-    		DbgLog((LOG_ERROR, 1, TEXT("Failed to get the OS platform, assuming Win95")));
-    	    }
+// Use VersionHelpers to detect Windows version safely
+#if defined(_WIN32_WINNT) && (_WIN32_WINNT >= 0x0A00)
+    // Windows 10+ – GetVersionEx may lie without manifest; assume modern platform
+    g_amPlatform = VER_PLATFORM_WIN32_NT;
+    g_osInfo.dwOSVersionInfoSize = sizeof(g_osInfo);
+    // RtlGetVersion provides accurate version info without manifest requirements
+    typedef LONG (WINAPI *RtlGetVersionPtr)(PRTL_OSVERSIONINFOEXW);
+    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+    if (hNtdll) {
+        RtlGetVersionPtr fnRtlGetVersion = (RtlGetVersionPtr)GetProcAddress(hNtdll, "RtlGetVersion");
+        if (fnRtlGetVersion) {
+            RTL_OSVERSIONINFOEXW rovi = {0};
+            rovi.dwOSVersionInfoSize = sizeof(rovi);
+            if (fnRtlGetVersion(&rovi) == 0) {
+                g_osInfo.dwMajorVersion = rovi.dwMajorVersion;
+                g_osInfo.dwMinorVersion = rovi.dwMinorVersion;
+                g_osInfo.dwBuildNumber = rovi.dwBuildNumber;
+                g_osInfo.dwPlatformId = VER_PLATFORM_WIN32_NT;
+            }
+        }
+    }
+#else
+    // Legacy fallback – retain original GetVersionEx behavior
+    g_osInfo.dwOSVersionInfoSize = sizeof(g_osInfo);
+    if (GetVersionEx(&g_osInfo)) {
+        g_amPlatform = g_osInfo.dwPlatformId; // VER_PLATFORM_WIN32_WINDOWS etc.
+    } else {
+        DbgLog((LOG_ERROR, 1, TEXT("Failed to get the OS platform, assuming Win95")));
+        g_amPlatform = VER_PLATFORM_WIN32_WINDOWS;
+    }
+#endif
     	}
 
         g_hInst = hInstance;
