@@ -11,6 +11,8 @@
 #ifndef __WXUTIL__
 #define __WXUTIL__
 
+#include <new>  // for std::nothrow
+
 // eliminate spurious "statement has no effect" warnings.
 #pragma warning(disable: 4705)
 
@@ -267,10 +269,27 @@ private:
     void Initialize(int n) {
         iNextPut = iNextGet = 0;
         nMax = n;
+        hSemPut = NULL;
+        hSemGet = NULL;
+        QueueObjects = NULL;
         InitializeCriticalSection(&CritSect);
         hSemPut = CreateSemaphore(NULL, n, n, NULL);
+        if (hSemPut == NULL) {
+            return;
+        }
         hSemGet = CreateSemaphore(NULL, 0, n, NULL);
-        QueueObjects = new T[n];
+        if (hSemGet == NULL) {
+            CloseHandle(hSemPut);
+            hSemPut = NULL;
+            return;
+        }
+        QueueObjects = new (std::nothrow) T[n];
+        if (QueueObjects == NULL) {
+            CloseHandle(hSemPut);
+            CloseHandle(hSemGet);
+            hSemPut = NULL;
+            hSemGet = NULL;
+        }
     }
 
 
