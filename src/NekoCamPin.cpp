@@ -1,5 +1,11 @@
 #include "NekoCamPin.h"
 
+#include <vector>
+
+#include "FormatConverter.h"
+#include "NekoCamFilter.h"
+
+
 CVCamPin::CVCamPin(HRESULT* phr, CSource* pFilter, LPCWSTR pName)
     : CSourceStream(NAME("NekoCam Virtual Camera Pin"), phr, pFilter, pName) {}
 
@@ -56,19 +62,35 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
 }
 
 HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
-    // Fill the buffer with dummy data (black frame) for testing
     long cbData;
     BYTE* pData;
 
     pSample->GetPointer(&pData);
     cbData = pSample->GetSize();
 
-    // Fill Y with 16 (black in YUV), and UV with 128 (neutral)
-    for (long i = 0; i < cbData; i++) {
-        pData[i] = (i < (1280 * 720)) ? 16 : 128;
+    CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
+    auto fb = pFilter->GetFrameBuffer();
+
+    int width = static_cast<int>(fb->GetWidth());
+    int height = static_cast<int>(fb->GetHeight());
+
+    std::vector<uint8_t> argbData(fb->GetBufferSize());
+    bool hasData = fb->ReadFrame(argbData.data(), argbData.size());
+
+    if (hasData) {
+        uint8_t* dst_y = pData;
+        int dst_stride_y = width;
+        uint8_t* dst_uv = pData + (width * height);
+        int dst_stride_uv = width;
+
+        FormatConverter::ARGBToNV12(argbData.data(), width * 4, dst_y, dst_stride_y, dst_uv, dst_stride_uv, width,
+                                    height);
+    } else {
+        for (long i = 0; i < cbData; i++) {
+            pData[i] = (i < (width * height)) ? 16 : 128;
+        }
     }
 
-    // Set timestamps
     REFERENCE_TIME rtStart = m_iFrameNumber * 333333;
     REFERENCE_TIME rtStop = rtStart + 333333;
     pSample->SetTime(&rtStart, &rtStop);

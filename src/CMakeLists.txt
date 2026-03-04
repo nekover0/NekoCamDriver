@@ -1,14 +1,17 @@
 add_library(NekoCamDriver SHARED
     dllmain.cpp
-    NekoCamDriver.def
     NekoCamFilter.cpp
     NekoCamPin.cpp
+    FrameBuffer.cpp
+    NamedPipeReceiver.cpp
+    FormatConverter.cpp
+    NekoCamDriver.def
 )
 
 # Output as .ax file
 set_target_properties(NekoCamDriver PROPERTIES SUFFIX ".ax")
 
-target_include_directories(NekoCamDriver PUBLIC ../include)
+target_include_directories(NekoCamDriver PUBLIC ../include ${libyuv_SOURCE_DIR}/include)
 target_compile_options(NekoCamDriver PRIVATE /Zc:strictStrings-)
 target_link_libraries(NekoCamDriver 
     PRIVATE 

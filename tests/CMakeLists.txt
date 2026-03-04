@@ -1,5 +1,7 @@
 add_executable(NekoCamTests
     test_main.cpp
+    ../src/FrameBuffer.cpp
+    ../src/NamedPipeReceiver.cpp
 )
 
 target_include_directories(NekoCamTests PUBLIC ../include)
