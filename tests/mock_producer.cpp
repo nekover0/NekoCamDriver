@@ -3,11 +3,13 @@
 #include <vector>
 #include <thread>
 #include <chrono>
+#include <libyuv.h>
 
 const int WIDTH = 1280;
 const int HEIGHT = 720;
 const int BPP = 4;
-const size_t FRAME_SIZE = WIDTH * HEIGHT * BPP;
+const size_t ARGB_FRAME_SIZE = WIDTH * HEIGHT * BPP;
+const size_t NV12_FRAME_SIZE = WIDTH * HEIGHT * 3 / 2;
 
 void GenerateTestFrame(std::vector<uint8_t>& buffer, int frameIndex) {
     // Fill background with a slowly color-cycling blue
@@ -48,8 +50,8 @@ int main() {
         PIPE_ACCESS_OUTBOUND,
         PIPE_TYPE_BYTE | PIPE_WAIT,
         1,
-        FRAME_SIZE,
-        FRAME_SIZE,
+        NV12_FRAME_SIZE,
+        NV12_FRAME_SIZE,
         0,
         NULL
     );
@@ -70,19 +72,26 @@ int main() {
 
     std::cout << "Client connected successfully!" << std::endl;
 
-    std::vector<uint8_t> frameBuffer(FRAME_SIZE);
+    std::vector<uint8_t> argbBuffer(ARGB_FRAME_SIZE);
+    std::vector<uint8_t> nv12Buffer(NV12_FRAME_SIZE);
     int frameIndex = 0;
 
-    std::cout << "Transmitting 1280x720 ARGB frames at ~30 FPS..." << std::endl;
+    std::cout << "Transmitting 1280x720 NV12 frames at ~30 FPS..." << std::endl;
 
     while (true) {
-        GenerateTestFrame(frameBuffer, frameIndex++);
+        GenerateTestFrame(argbBuffer, frameIndex++);
+
+        // Convert the test pattern to NV12 to simulate a real hardware decoder
+        libyuv::ARGBToNV12(argbBuffer.data(), WIDTH * 4,
+                           nv12Buffer.data(), WIDTH,
+                           nv12Buffer.data() + (WIDTH * HEIGHT), WIDTH,
+                           WIDTH, HEIGHT);
 
         DWORD bytesWritten = 0;
         BOOL success = WriteFile(
             hPipe,
-            frameBuffer.data(),
-            frameBuffer.size(),
+            nv12Buffer.data(),
+            nv12Buffer.size(),
             &bytesWritten,
             NULL
         );
