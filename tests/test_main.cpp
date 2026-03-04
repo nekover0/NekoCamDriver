@@ -12,14 +12,14 @@ struct CrtCheckSetup {
 #endif
 
 TEST(FrameBufferTest, Initialization) {
-    FrameBuffer fb(1280, 720, 2);  // NV12
+    FrameBuffer fb(1280, 720, 1280 * 720 * 3 / 2);  // NV12
     EXPECT_EQ(fb.GetWidth(), 1280);
     EXPECT_EQ(fb.GetHeight(), 720);
-    EXPECT_EQ(fb.GetBufferSize(), 1280 * 720 * 2);
+    EXPECT_EQ(fb.GetBufferSize(), 1280 * 720 * 3 / 2);
 }
 
 TEST(FrameBufferTest, WriteReadDataAndClear) {
-    FrameBuffer fb(2, 2, 1);
+    FrameBuffer fb(2, 2, 4);
     EXPECT_EQ(fb.GetBufferSize(), 4);
 
     std::vector<uint8_t> inData = {10, 20, 30, 40};
