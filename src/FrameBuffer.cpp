@@ -23,6 +23,11 @@ bool FrameBuffer::ReadFrame(uint8_t* out_data, size_t max_size) {
     if (!m_has_new_frame) return false;
 
     std::memcpy(out_data, m_buffer.data(), m_buffer.size());
-    m_has_new_frame = false;
+    // Retain the flag so FillBuffer can copy the same frame if the producer is slow
     return true;
+}
+
+void FrameBuffer::Clear() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_has_new_frame = false;
 }

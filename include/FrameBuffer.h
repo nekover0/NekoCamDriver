@@ -11,6 +11,7 @@ public:
 
     void WriteFrame(const uint8_t* data, size_t size);
     bool ReadFrame(uint8_t* out_data, size_t max_size);
+    void Clear();
 
     size_t GetWidth() const { return m_width; }
     size_t GetHeight() const { return m_height; }

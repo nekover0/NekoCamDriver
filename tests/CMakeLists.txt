@@ -14,3 +14,5 @@ target_link_libraries(NekoCamTests
 
 include(GoogleTest)
 gtest_discover_tests(NekoCamTests)
+
+add_executable(NekoCamMockProducer mock_producer.cpp)

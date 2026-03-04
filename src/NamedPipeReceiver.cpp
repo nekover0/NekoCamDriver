@@ -48,6 +48,7 @@ void NamedPipeReceiver::ReceiveLoop() {
                 BOOL result =
                     ReadFile(m_pipeHandle, tempBuffer.data(), static_cast<DWORD>(tempBuffer.size()), &bytesRead, NULL);
                 if (!result || bytesRead == 0) {
+                    m_frameBuffer->Clear();
                     break;
                 }
 
@@ -65,6 +66,7 @@ void NamedPipeReceiver::ReceiveLoop() {
                     if (totalRead == tempBuffer.size()) {
                         m_frameBuffer->WriteFrame(tempBuffer.data(), tempBuffer.size());
                     } else {
+                        m_frameBuffer->Clear();
                         break;
                     }
                 }
