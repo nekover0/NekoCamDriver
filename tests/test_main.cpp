@@ -1,7 +1,15 @@
 #include <gtest/gtest.h>
-
 #include "FrameBuffer.h"
+#include "FormatConverter.h"
 
+#ifdef _WIN32
+#include <crtdbg.h>
+struct CrtCheckSetup {
+    CrtCheckSetup() {
+        _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
+    }
+} g_crtCheckSetup;
+#endif
 
 TEST(FrameBufferTest, Initialization) {
     FrameBuffer fb(1280, 720, 2);  // NV12
@@ -10,7 +18,7 @@ TEST(FrameBufferTest, Initialization) {
     EXPECT_EQ(fb.GetBufferSize(), 1280 * 720 * 2);
 }
 
-TEST(FrameBufferTest, WriteReadData) {
+TEST(FrameBufferTest, WriteReadDataAndClear) {
     FrameBuffer fb(2, 2, 1);
     EXPECT_EQ(fb.GetBufferSize(), 4);
 
@@ -22,4 +30,109 @@ TEST(FrameBufferTest, WriteReadData) {
 
     EXPECT_TRUE(readSuccess);
     EXPECT_EQ(inData, outData);
+    
+    // Read again should succeed because we don't clear automatically
+    bool readSuccess2 = fb.ReadFrame(outData.data(), outData.size());
+    EXPECT_TRUE(readSuccess2);
+    
+    // Clear buffer explicitly
+    fb.Clear();
+    bool readSuccess3 = fb.ReadFrame(outData.data(), outData.size());
+    EXPECT_FALSE(readSuccess3);
 }
+
+TEST(FormatConverterTest, ARGBToI420_ColorAccuracy) {
+    const int width = 2;
+    const int height = 2;
+    // libyuv ARGB is B, G, R, A in memory
+    // Let's test Pure Red: R=255, G=0, B=0
+    std::vector<uint8_t> argb = {
+        0, 0, 255, 255,   0, 0, 255, 255,
+        0, 0, 255, 255,   0, 0, 255, 255
+    };
+    
+    std::vector<uint8_t> y(width * height);
+    std::vector<uint8_t> u(width * height / 4);
+    std::vector<uint8_t> v(width * height / 4);
+    
+    FormatConverter::ARGBToI420(
+        argb.data(), width * 4,
+        y.data(), width,
+        u.data(), width / 2,
+        v.data(), width / 2,
+        width, height
+    );
+    
+    for (int i = 0; i < 4; i++) {
+        EXPECT_GE(y[i], 70);
+        EXPECT_LE(y[i], 90);   // usually ~82
+    }
+    
+    EXPECT_GE(u[0], 80);
+    EXPECT_LE(u[0], 100);  // usually ~90
+    
+    EXPECT_GE(v[0], 230);
+    EXPECT_LE(v[0], 255);  // usually ~240
+}
+
+TEST(FormatConverterTest, ARGBToNV12_ColorAccuracy) {
+    const int width = 2;
+    const int height = 2;
+    // Test Pure Green: R=0, G=255, B=0
+    std::vector<uint8_t> argb = {
+        0, 255, 0, 255,   0, 255, 0, 255,
+        0, 255, 0, 255,   0, 255, 0, 255
+    };
+    
+    std::vector<uint8_t> y(width * height);
+    std::vector<uint8_t> uv(width * height / 2);
+    
+    FormatConverter::ARGBToNV12(
+        argb.data(), width * 4,
+        y.data(), width,
+        uv.data(), width,
+        width, height
+    );
+    
+    for (int i = 0; i < 4; i++) {
+        EXPECT_GE(y[i], 140);
+        EXPECT_LE(y[i], 160);  // usually ~150
+    }
+    
+    EXPECT_EQ(uv.size(), 2);
+    EXPECT_GE(uv[0], 35);
+    EXPECT_LE(uv[0], 55);   // U usually ~43
+    EXPECT_GE(uv[1], 15);
+    EXPECT_LE(uv[1], 35);   // V usually ~21
+}
+
+TEST(FormatConverterTest, ARGBToYUY2_ColorAccuracy) {
+    const int width = 2;
+    const int height = 2;
+    // Test Pure Blue: R=0, G=0, B=255
+    std::vector<uint8_t> argb = {
+        255, 0, 0, 255,   255, 0, 0, 255,
+        255, 0, 0, 255,   255, 0, 0, 255
+    };
+    
+    std::vector<uint8_t> yuy2(width * height * 2);
+    
+    FormatConverter::ARGBToYUY2(
+        argb.data(), width * 4,
+        yuy2.data(), width * 2,
+        width, height
+    );
+    
+    EXPECT_GE(yuy2[0], 20); // Y0 usually ~29-41
+    EXPECT_LE(yuy2[0], 45);
+    
+    EXPECT_GE(yuy2[1], 235); // U0 usually ~239-255
+    EXPECT_LE(yuy2[1], 255);
+    
+    EXPECT_GE(yuy2[2], 20); // Y1
+    EXPECT_LE(yuy2[2], 45);
+    
+    EXPECT_GE(yuy2[3], 95); // V0 usually ~107
+    EXPECT_LE(yuy2[3], 120);
+}
+

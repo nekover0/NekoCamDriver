@@ -2,9 +2,13 @@ add_executable(NekoCamTests
     test_main.cpp
     ../src/FrameBuffer.cpp
     ../src/NamedPipeReceiver.cpp
+    ../src/FormatConverter.cpp
 )
 
-target_include_directories(NekoCamTests PUBLIC ../include)
+target_include_directories(NekoCamTests PUBLIC 
+    ../include
+    ${libyuv_SOURCE_DIR}/include
+)
 target_link_libraries(NekoCamTests 
     PRIVATE 
     gtest_main
