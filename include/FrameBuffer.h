@@ -6,7 +6,7 @@
 
 class FrameBuffer {
 public:
-    FrameBuffer(size_t width, size_t height, size_t bpp);
+    FrameBuffer(size_t width, size_t height, size_t bufferSize);
     ~FrameBuffer() = default;
 
     void WriteFrame(const uint8_t* data, size_t size);
@@ -20,7 +20,6 @@ public:
 private:
     size_t m_width;
     size_t m_height;
-    size_t m_bpp;
     std::vector<uint8_t> m_buffer;
     std::mutex m_mutex;
     bool m_has_new_frame;

@@ -121,7 +121,7 @@ HRESULT STDMETHODCALLTYPE CVCamPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE** pp
 }
 
 void CVCamPin::GenerateNoMediaFrame(int width, int height) {
-    m_noMediaFrame.resize(width * height * 4);
+    m_noMediaFrame.resize(width * height * 3 / 2);
 
     HDC hdc = CreateCompatibleDC(NULL);
     BITMAPINFO bmi = {0};
@@ -159,7 +159,11 @@ void CVCamPin::GenerateNoMediaFrame(int width, int height) {
     SelectObject(hdc, hOldFont);
     DeleteObject(hFont);
 
-    memcpy(m_noMediaFrame.data(), pBits, width * height * 4);
+    // Convert the 32-bit GDI output to NV12
+    FormatConverter::ARGBToNV12(static_cast<const uint8_t*>(pBits), width * 4, 
+                                m_noMediaFrame.data(), width, 
+                                m_noMediaFrame.data() + (width * height), width, 
+                                width, height);
 
     SelectObject(hdc, hOld);
     DeleteObject(hbm);
@@ -254,20 +258,14 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     int width = static_cast<int>(fb->GetWidth());
     int height = static_cast<int>(fb->GetHeight());
 
-    std::vector<uint8_t> argbData(fb->GetBufferSize());
-    bool hasData = fb->ReadFrame(argbData.data(), argbData.size());
+    std::vector<uint8_t> nv12Data(fb->GetBufferSize());
+    bool hasData = fb->ReadFrame(nv12Data.data(), nv12Data.size());
 
     if (hasData) {
         const GUID& subtype = m_mt.subtype;
 
         if (subtype == MEDIASUBTYPE_NV12) {
-            uint8_t* dst_y = pData;
-            int dst_stride_y = width;
-            uint8_t* dst_uv = pData + (width * height);
-            int dst_stride_uv = width;
-
-            FormatConverter::ARGBToNV12(argbData.data(), width * 4, dst_y, dst_stride_y, dst_uv, dst_stride_uv, width,
-                                        height);
+            std::memcpy(pData, nv12Data.data(), cbData);
         } else if (subtype == MEDIASUBTYPE_I420) {
             uint8_t* dst_y = pData;
             int dst_stride_y = width;
@@ -276,29 +274,24 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
             uint8_t* dst_v = pData + (width * height) + (width * height / 4);
             int dst_stride_v = width / 2;
 
-            FormatConverter::ARGBToI420(argbData.data(), width * 4, dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v,
-                                        dst_stride_v, width, height);
+            FormatConverter::NV12ToI420(nv12Data.data(), width, nv12Data.data() + (width * height), width,
+                                        dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v, width, height);
         } else if (subtype == MEDIASUBTYPE_YUY2) {
             uint8_t* dst_yuy2 = pData;
             int dst_stride_yuy2 = width * 2;
 
-            FormatConverter::ARGBToYUY2(argbData.data(), width * 4, dst_yuy2, dst_stride_yuy2, width, height);
+            FormatConverter::NV12ToYUY2(nv12Data.data(), width, nv12Data.data() + (width * height), width,
+                                        dst_yuy2, dst_stride_yuy2, width, height);
         }
     } else {
-        if (m_noMediaFrame.size() != static_cast<size_t>(width * height * 4)) {
+        if (m_noMediaFrame.size() != static_cast<size_t>(width * height * 3 / 2)) {
             GenerateNoMediaFrame(width, height);
         }
 
         const GUID& subtype = m_mt.subtype;
 
         if (subtype == MEDIASUBTYPE_NV12) {
-            uint8_t* dst_y = pData;
-            int dst_stride_y = width;
-            uint8_t* dst_uv = pData + (width * height);
-            int dst_stride_uv = width;
-
-            FormatConverter::ARGBToNV12(m_noMediaFrame.data(), width * 4, dst_y, dst_stride_y, dst_uv, dst_stride_uv,
-                                        width, height);
+            std::memcpy(pData, m_noMediaFrame.data(), cbData);
         } else if (subtype == MEDIASUBTYPE_I420) {
             uint8_t* dst_y = pData;
             int dst_stride_y = width;
@@ -307,13 +300,14 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
             uint8_t* dst_v = pData + (width * height) + (width * height / 4);
             int dst_stride_v = width / 2;
 
-            FormatConverter::ARGBToI420(m_noMediaFrame.data(), width * 4, dst_y, dst_stride_y, dst_u, dst_stride_u,
-                                        dst_v, dst_stride_v, width, height);
+            FormatConverter::NV12ToI420(m_noMediaFrame.data(), width, m_noMediaFrame.data() + (width * height), width,
+                                        dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v, width, height);
         } else if (subtype == MEDIASUBTYPE_YUY2) {
             uint8_t* dst_yuy2 = pData;
             int dst_stride_yuy2 = width * 2;
 
-            FormatConverter::ARGBToYUY2(m_noMediaFrame.data(), width * 4, dst_yuy2, dst_stride_yuy2, width, height);
+            FormatConverter::NV12ToYUY2(m_noMediaFrame.data(), width, m_noMediaFrame.data() + (width * height), width,
+                                        dst_yuy2, dst_stride_yuy2, width, height);
         }
     }
 

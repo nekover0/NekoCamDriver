@@ -3,9 +3,9 @@
 #include <cstring>
 
 
-FrameBuffer::FrameBuffer(size_t width, size_t height, size_t bpp)
-    : m_width(width), m_height(height), m_bpp(bpp), m_has_new_frame(false) {
-    m_buffer.resize(width * height * bpp);
+FrameBuffer::FrameBuffer(size_t width, size_t height, size_t bufferSize)
+    : m_width(width), m_height(height), m_has_new_frame(false) {
+    m_buffer.resize(bufferSize);
 }
 
 void FrameBuffer::WriteFrame(const uint8_t* data, size_t size) {
