@@ -1,15 +1,30 @@
 #include <windows.h>
+
 #include <iostream>
-#include <vector>
-#include <thread>
 #include <chrono>
+#include <cstring>
+#include <thread>
+#include <vector>
+
 #include <libyuv.h>
 
-const int WIDTH = 1280;
-const int HEIGHT = 720;
+#include "SharedMemoryProtocol.h"
+
+const int WIDTH = static_cast<int>(NekoCam::SharedMemory::kFrameWidth);
+const int HEIGHT = static_cast<int>(NekoCam::SharedMemory::kFrameHeight);
 const int BPP = 4;
 const size_t ARGB_FRAME_SIZE = WIDTH * HEIGHT * BPP;
-const size_t NV12_FRAME_SIZE = WIDTH * HEIGHT * 3 / 2;
+const size_t NV12_FRAME_SIZE = NekoCam::SharedMemory::kFrameSize;
+
+uint64_t GetSystemTime100ns() {
+    FILETIME fileTime;
+    GetSystemTimeAsFileTime(&fileTime);
+
+    ULARGE_INTEGER value;
+    value.LowPart = fileTime.dwLowDateTime;
+    value.HighPart = fileTime.dwHighDateTime;
+    return value.QuadPart;
+}
 
 void GenerateTestFrame(std::vector<uint8_t>& buffer, int frameIndex) {
     // Fill background with a slowly color-cycling blue
@@ -41,40 +56,43 @@ void GenerateTestFrame(std::vector<uint8_t>& buffer, int frameIndex) {
 int main() {
     std::cout << "Starting Mock Producer..." << std::endl;
 
-    LPCWSTR pipeName = L"\\\\.\\pipe\\NekoCamPipe";
-    
-    std::cout << "Creating named pipe server: NekoCamPipe..." << std::endl;
-    
-    HANDLE hPipe = CreateNamedPipeW(
-        pipeName,
-        PIPE_ACCESS_OUTBOUND,
-        PIPE_TYPE_BYTE | PIPE_WAIT,
-        1,
-        NV12_FRAME_SIZE,
-        NV12_FRAME_SIZE,
-        0,
-        NULL
-    );
-
-    if (hPipe == INVALID_HANDLE_VALUE) {
-        std::cerr << "Failed to create named pipe. Error: " << GetLastError() << std::endl;
+    const size_t mappingSize = NekoCam::SharedMemory::GetMappingSize();
+    HANDLE mappingHandle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+                                              static_cast<DWORD>(mappingSize >> 32),
+                                              static_cast<DWORD>(mappingSize & 0xffffffff),
+                                              NekoCam::SharedMemory::kMappingName);
+    if (mappingHandle == nullptr) {
+        std::cerr << "Failed to create shared memory. Error: " << GetLastError() << std::endl;
         return 1;
     }
 
-    std::cout << "Waiting for client connection (open OBS)..." << std::endl;
-    BOOL connected = ConnectNamedPipe(hPipe, NULL) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
-
-    if (!connected) {
-        std::cerr << "Failed to connect to client. Error: " << GetLastError() << std::endl;
-        CloseHandle(hPipe);
+    auto* header = static_cast<NekoCam::SharedMemory::SharedFrameBufferHeader*>(
+        MapViewOfFile(mappingHandle, FILE_MAP_ALL_ACCESS, 0, 0, mappingSize));
+    if (header == nullptr) {
+        std::cerr << "Failed to map shared memory. Error: " << GetLastError() << std::endl;
+        CloseHandle(mappingHandle);
         return 1;
     }
 
-    std::cout << "Client connected successfully!" << std::endl;
+    HANDLE frameReadyEvent = CreateEventW(nullptr, FALSE, FALSE, NekoCam::SharedMemory::kFrameReadyEventName);
+    if (frameReadyEvent == nullptr) {
+        std::cerr << "Failed to create frame-ready event. Error: " << GetLastError() << std::endl;
+        UnmapViewOfFile(header);
+        CloseHandle(mappingHandle);
+        return 1;
+    }
+
+    if (!NekoCam::SharedMemory::HasExpectedLayout(*header)) {
+        std::memset(header, 0, mappingSize);
+        NekoCam::SharedMemory::InitializeLayout(*header);
+    }
+
+    std::cout << "Shared memory ready: " << "Local\\NekoCam.FrameBuffer" << std::endl;
 
     std::vector<uint8_t> argbBuffer(ARGB_FRAME_SIZE);
     std::vector<uint8_t> nv12Buffer(NV12_FRAME_SIZE);
     int frameIndex = 0;
+    uint32_t nextSlot = 0;
 
     std::cout << "Transmitting 1280x720 NV12 frames at ~30 FPS..." << std::endl;
 
@@ -87,19 +105,20 @@ int main() {
                            nv12Buffer.data() + (WIDTH * HEIGHT), WIDTH,
                            WIDTH, HEIGHT);
 
-        DWORD bytesWritten = 0;
-        BOOL success = WriteFile(
-            hPipe,
-            nv12Buffer.data(),
-            nv12Buffer.size(),
-            &bytesWritten,
-            NULL
-        );
-
-        if (!success) {
-            std::cerr << "Failed to write to pipe. Error: " << GetLastError() << ". Disconnecting." << std::endl;
-            break;
+        auto sequence = NekoCam::SharedMemory::SequenceRef(*header).load(std::memory_order_acquire);
+        if (NekoCam::SharedMemory::IsWriteInProgress(sequence)) {
+            ++sequence;
         }
+
+        NekoCam::SharedMemory::SequenceRef(*header).store(sequence + 1, std::memory_order_release);
+        std::memcpy(NekoCam::SharedMemory::GetSlotData(*header, nextSlot), nv12Buffer.data(), nv12Buffer.size());
+        NekoCam::SharedMemory::TimestampRef(*header).store(GetSystemTime100ns(), std::memory_order_release);
+        NekoCam::SharedMemory::ProducerHeartbeatRef(*header).store(GetSystemTime100ns(), std::memory_order_release);
+        NekoCam::SharedMemory::PublishedSlotRef(*header).store(nextSlot, std::memory_order_release);
+        NekoCam::SharedMemory::SequenceRef(*header).store(sequence + 2, std::memory_order_release);
+        SetEvent(frameReadyEvent);
+
+        nextSlot = (nextSlot + 1) % header->slotCount;
 
         if (frameIndex % 30 == 0) {
             std::cout << "Sent " << frameIndex << " frames..." << std::endl;
@@ -109,6 +128,8 @@ int main() {
         Sleep(33);
     }
 
-    CloseHandle(hPipe);
+    CloseHandle(frameReadyEvent);
+    UnmapViewOfFile(header);
+    CloseHandle(mappingHandle);
     return 0;
 }

@@ -1,4 +1,7 @@
 #include <gtest/gtest.h>
+
+#include <array>
+
 #include "FrameBuffer.h"
 #include "FormatConverter.h"
 
@@ -18,7 +21,7 @@ TEST(FrameBufferTest, Initialization) {
     EXPECT_EQ(fb.GetBufferSize(), 1280 * 720 * 3 / 2);
 }
 
-TEST(FrameBufferTest, WriteReadDataAndClear) {
+TEST(FrameBufferTest, WriteReadRetainsLastValidFrameUntilClear) {
     FrameBuffer fb(2, 2, 4);
     EXPECT_EQ(fb.GetBufferSize(), 4);
 
@@ -39,6 +42,20 @@ TEST(FrameBufferTest, WriteReadDataAndClear) {
     fb.Clear();
     bool readSuccess3 = fb.ReadFrame(outData.data(), outData.size());
     EXPECT_FALSE(readSuccess3);
+}
+
+TEST(FrameBufferTest, InvalidWriteDoesNotDiscardPreviousValidFrame) {
+    FrameBuffer fb(2, 2, 4);
+
+    const std::array<uint8_t, 4> validData = {1, 2, 3, 4};
+    const std::array<uint8_t, 3> invalidData = {9, 9, 9};
+    std::array<uint8_t, 4> outData = {0, 0, 0, 0};
+
+    fb.WriteFrame(validData.data(), validData.size());
+    fb.WriteFrame(invalidData.data(), invalidData.size());
+
+    EXPECT_TRUE(fb.ReadFrame(outData.data(), outData.size()));
+    EXPECT_EQ(validData, outData);
 }
 
 TEST(FormatConverterTest, ARGBToI420_ColorAccuracy) {
