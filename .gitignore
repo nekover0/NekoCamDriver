@@ -59,3 +59,8 @@ build/
 out/
 bin/
 lib/
+
+# Code editor files
+.idea/
+*.code-workspace
+*.vscode/
