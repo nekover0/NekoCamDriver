@@ -4,7 +4,7 @@
 #include <memory>
 
 #include "FrameBuffer.h"
-#include "NamedPipeReceiver.h"
+#include "SharedMemoryReceiver.h"
 
 
 class CVCamPin;
@@ -20,5 +20,5 @@ private:
 
     CVCamPin* m_pPin;
     std::shared_ptr<FrameBuffer> m_frameBuffer;
-    std::unique_ptr<NamedPipeReceiver> m_pipeReceiver;
+    std::unique_ptr<SharedMemoryReceiver> m_sharedMemoryReceiver;
 };

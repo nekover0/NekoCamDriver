@@ -2,6 +2,7 @@
 
 #include "Filters.h"
 #include "NekoCamPin.h"
+#include "SharedMemoryProtocol.h"
 
 CUnknown* WINAPI CVCamFilter::CreateInstance(LPUNKNOWN lpunk, HRESULT* phr) {
     CVCamFilter* pNewObject = new CVCamFilter(lpunk, phr);
@@ -13,10 +14,12 @@ CUnknown* WINAPI CVCamFilter::CreateInstance(LPUNKNOWN lpunk, HRESULT* phr) {
 
 CVCamFilter::CVCamFilter(LPUNKNOWN lpunk, HRESULT* phr)
     : CSource(NAME("NekoCam Virtual Camera"), lpunk, CLSID_NekoCamFilter), m_pPin(nullptr) {
-    m_frameBuffer = std::make_shared<FrameBuffer>(1280, 720, 1280 * 720 * 3 / 2);
+    m_frameBuffer = std::make_shared<FrameBuffer>(NekoCam::SharedMemory::kFrameWidth,
+                                                  NekoCam::SharedMemory::kFrameHeight,
+                                                  NekoCam::SharedMemory::kFrameSize);
 
-    m_pipeReceiver = std::make_unique<NamedPipeReceiver>(L"\\\\.\\pipe\\NekoCamPipe", m_frameBuffer.get());
-    m_pipeReceiver->Start();
+    m_sharedMemoryReceiver = std::make_unique<SharedMemoryReceiver>(m_frameBuffer.get());
+    m_sharedMemoryReceiver->Start();
 
     // Create the output pin
     m_pPin = new CVCamPin(phr, this, L"Out");

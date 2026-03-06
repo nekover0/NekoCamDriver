@@ -22,5 +22,5 @@ private:
     size_t m_height;
     std::vector<uint8_t> m_buffer;
     std::mutex m_mutex;
-    bool m_has_new_frame;
+    bool m_has_valid_frame;
 };
