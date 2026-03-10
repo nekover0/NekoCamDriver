@@ -1,6 +1,7 @@
 #include "NekoCamPin.h"
 
 #include <array>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -185,6 +186,11 @@ HRESULT STDMETHODCALLTYPE CVCamPin::SetFormat(AM_MEDIA_TYPE* pmt) {
 
     m_mt = mt;
     m_iFrameNumber = 0;
+    m_hasProducerTimeBase = false;
+    m_producerTimeBase100ns = 0;
+    m_lastProducerTimestamp100ns = 0;
+    m_lastFrameSequence = 0;
+    m_lastSampleStart = 0;
     LogCurrentMediaType("SetFormat");
     return S_OK;
 }
@@ -372,15 +378,18 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
     auto fb = pFilter->GetFrameBuffer();
     const GUID& subtype = m_mt.subtype;
+    uint64_t producerTimestamp100ns = 0;
+    uint64_t frameSequence = 0;
 
     bool hasData = false;
     if (subtype == MEDIASUBTYPE_NV12) {
-        hasData = fb->ReadFrame(pData, static_cast<size_t>(cbData), width, height);
+        hasData = fb->ReadFrame(pData, static_cast<size_t>(cbData), width, height, &producerTimestamp100ns, &frameSequence);
     } else {
         if (m_frameScratch.size() != static_cast<size_t>(width * height * 3 / 2)) {
             m_frameScratch.resize(static_cast<size_t>(width * height * 3 / 2));
         }
-        hasData = fb->ReadFrame(m_frameScratch.data(), m_frameScratch.size(), width, height);
+        hasData = fb->ReadFrame(m_frameScratch.data(), m_frameScratch.size(), width, height, &producerTimestamp100ns,
+                                &frameSequence);
     }
 
     if (hasData) {
@@ -428,8 +437,33 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     }
 
     REFERENCE_TIME rtStart = m_iFrameNumber * frameDuration;
+    if (hasData) {
+        const bool hasFreshFrame = frameSequence != 0 && frameSequence != m_lastFrameSequence;
+        if (hasFreshFrame && producerTimestamp100ns != 0) {
+            if (!m_hasProducerTimeBase) {
+                m_hasProducerTimeBase = true;
+                m_producerTimeBase100ns = producerTimestamp100ns;
+                rtStart = 0;
+            } else if (producerTimestamp100ns > m_producerTimeBase100ns) {
+                rtStart = static_cast<REFERENCE_TIME>(producerTimestamp100ns - m_producerTimeBase100ns);
+            }
+
+            if (producerTimestamp100ns <= m_lastProducerTimestamp100ns || rtStart <= m_lastSampleStart) {
+                rtStart = m_lastSampleStart + 1;
+            }
+
+            m_lastProducerTimestamp100ns = producerTimestamp100ns;
+            m_lastFrameSequence = frameSequence;
+        } else if (m_iFrameNumber > 0) {
+            rtStart = m_lastSampleStart + frameDuration;
+        }
+    } else if (m_iFrameNumber > 0) {
+        rtStart = m_lastSampleStart + frameDuration;
+    }
+
     REFERENCE_TIME rtStop = rtStart + frameDuration;
     pSample->SetTime(&rtStart, &rtStop);
+    m_lastSampleStart = rtStart;
 
     m_iFrameNumber++;
     pSample->SetSyncPoint(TRUE);

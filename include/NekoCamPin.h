@@ -37,6 +37,11 @@ private:
     void LogCurrentMediaType(const char* stage, long bufferCount = 0, long bufferSize = 0) const;
 
     LONGLONG m_iFrameNumber = 0;
+    bool m_hasProducerTimeBase = false;
+    uint64_t m_producerTimeBase100ns = 0;
+    uint64_t m_lastProducerTimestamp100ns = 0;
+    uint64_t m_lastFrameSequence = 0;
+    REFERENCE_TIME m_lastSampleStart = 0;
     std::vector<uint8_t> m_noMediaFrame;
     std::vector<uint8_t> m_frameScratch;
 };

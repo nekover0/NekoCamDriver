@@ -88,6 +88,22 @@ TEST(FrameBufferTest, DynamicWriteUpdatesLayout) {
     EXPECT_EQ(frame, out);
 }
 
+TEST(FrameBufferTest, ReadFrameReturnsTimestampAndSequence) {
+    FrameBuffer fb(2, 2, 4);
+
+    const std::array<uint8_t, 4> frame = {7, 8, 9, 10};
+    std::array<uint8_t, 4> out = {0, 0, 0, 0};
+    uint64_t timestamp100ns = 0;
+    uint64_t sequence = 0;
+
+    fb.WriteFrame(frame.data(), frame.size(), 2, 2, 123456ULL, 42ULL);
+
+    EXPECT_TRUE(fb.ReadFrame(out.data(), out.size(), 2, 2, &timestamp100ns, &sequence));
+    EXPECT_EQ(frame, out);
+    EXPECT_EQ(timestamp100ns, 123456ULL);
+    EXPECT_EQ(sequence, 42ULL);
+}
+
 TEST(SharedMemoryProtocolTest, InitializeLayoutSupports1080p) {
     NekoCam::SharedMemory::SharedFrameBufferHeader header = {};
     NekoCam::SharedMemory::InitializeLayout(header, 1920, 1080);

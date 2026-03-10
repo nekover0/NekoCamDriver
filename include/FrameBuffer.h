@@ -11,8 +11,12 @@ public:
     ~FrameBuffer() = default;
 
     void Resize(size_t width, size_t height, size_t bufferSize);
+    void WriteFrame(const uint8_t* data, size_t size, size_t width, size_t height, uint64_t timestamp100ns,
+                    uint64_t sequence);
     void WriteFrame(const uint8_t* data, size_t size, size_t width, size_t height);
     void WriteFrame(const uint8_t* data, size_t size);
+    bool ReadFrame(uint8_t* out_data, size_t max_size, size_t expectedWidth, size_t expectedHeight,
+                   uint64_t* timestamp100ns, uint64_t* sequence);
     bool ReadFrame(uint8_t* out_data, size_t max_size, size_t expectedWidth, size_t expectedHeight);
     bool ReadFrame(uint8_t* out_data, size_t max_size);
     void Clear();
@@ -28,4 +32,6 @@ private:
     std::vector<uint8_t> m_buffer;
     std::mutex m_mutex;
     bool m_has_valid_frame;
+    uint64_t m_timestamp100ns;
+    uint64_t m_sequence;
 };

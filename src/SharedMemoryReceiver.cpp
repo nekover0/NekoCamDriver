@@ -156,8 +156,10 @@ void SharedMemoryReceiver::ReceiveLoop() {
             continue;
         }
 
+        const auto frameTimestamp100ns = m_header->timestamp100ns;
         NekoCam::SharedMemory::ProducerHeartbeatRef(*m_header).store(GetSystemTime100ns(), std::memory_order_release);
-        m_frameBuffer->WriteFrame(tempBuffer.data(), tempBuffer.size(), m_header->width, m_header->height);
+        m_frameBuffer->WriteFrame(tempBuffer.data(), tempBuffer.size(), m_header->width, m_header->height,
+                                  frameTimestamp100ns, endSequence);
         lastCommittedSequence = endSequence;
     }
 }
