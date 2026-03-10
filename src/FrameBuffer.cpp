@@ -1,11 +1,14 @@
 #include "FrameBuffer.h"
 
+#include "SharedMemoryProtocol.h"
+
 #include <cstring>
 
 
 FrameBuffer::FrameBuffer(size_t width, size_t height, size_t bufferSize)
-    : m_width(width), m_height(height), m_bufferSize(bufferSize), m_has_valid_frame(false), m_timestamp100ns(0),
-      m_sequence(0) {
+        : m_width(width), m_height(height), m_bufferSize(bufferSize),
+            m_frameDuration100ns(NekoCam::SharedMemory::kDefaultFrameDuration100ns), m_has_valid_frame(false),
+            m_timestamp100ns(0), m_sequence(0) {
     m_buffer.resize(bufferSize);
 }
 
@@ -14,6 +17,7 @@ void FrameBuffer::Resize(size_t width, size_t height, size_t bufferSize) {
     m_width.store(width, std::memory_order_relaxed);
     m_height.store(height, std::memory_order_relaxed);
     m_bufferSize.store(bufferSize, std::memory_order_relaxed);
+    m_frameDuration100ns.store(0, std::memory_order_relaxed);
     m_buffer.resize(bufferSize);
     m_has_valid_frame = false;
     m_timestamp100ns = 0;
@@ -21,17 +25,19 @@ void FrameBuffer::Resize(size_t width, size_t height, size_t bufferSize) {
 }
 
 void FrameBuffer::WriteFrame(const uint8_t* data, size_t size, size_t width, size_t height, uint64_t timestamp100ns,
-                             uint64_t sequence) {
+                             uint64_t sequence, uint64_t frameDuration100ns) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     if (size == 0) return;
 
     const bool layoutChanged = m_width.load(std::memory_order_relaxed) != width ||
-                               m_height.load(std::memory_order_relaxed) != height;
+                               m_height.load(std::memory_order_relaxed) != height ||
+                               m_frameDuration100ns.load(std::memory_order_relaxed) != frameDuration100ns;
     if (layoutChanged) {
         m_width.store(width, std::memory_order_relaxed);
         m_height.store(height, std::memory_order_relaxed);
         m_bufferSize.store(size, std::memory_order_relaxed);
+        m_frameDuration100ns.store(frameDuration100ns, std::memory_order_relaxed);
         m_buffer.resize(size);
         m_has_valid_frame = false;
         m_timestamp100ns = 0;
@@ -47,7 +53,7 @@ void FrameBuffer::WriteFrame(const uint8_t* data, size_t size, size_t width, siz
 }
 
 void FrameBuffer::WriteFrame(const uint8_t* data, size_t size, size_t width, size_t height) {
-    WriteFrame(data, size, width, height, 0, 0);
+    WriteFrame(data, size, width, height, 0, 0, 0);
 }
 
 void FrameBuffer::WriteFrame(const uint8_t* data, size_t size) {

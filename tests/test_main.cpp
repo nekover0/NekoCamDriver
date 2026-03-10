@@ -79,11 +79,13 @@ TEST(FrameBufferTest, DynamicWriteUpdatesLayout) {
     std::vector<uint8_t> frame(frameSize1080, 0x55);
     std::vector<uint8_t> out(frameSize1080, 0);
 
-    fb.WriteFrame(frame.data(), frame.size(), 1920, 1080);
+    fb.WriteFrame(frame.data(), frame.size(), 1920, 1080, 100, 2,
+                  NekoCam::SharedMemory::kFrameDuration30Fps100ns);
 
     EXPECT_EQ(fb.GetWidth(), 1920U);
     EXPECT_EQ(fb.GetHeight(), 1080U);
     EXPECT_EQ(fb.GetBufferSize(), frameSize1080);
+    EXPECT_EQ(fb.GetFrameDuration100ns(), NekoCam::SharedMemory::kFrameDuration30Fps100ns);
     EXPECT_TRUE(fb.ReadFrame(out.data(), out.size(), 1920, 1080));
     EXPECT_EQ(frame, out);
 }
@@ -96,7 +98,8 @@ TEST(FrameBufferTest, ReadFrameReturnsTimestampAndSequence) {
     uint64_t timestamp100ns = 0;
     uint64_t sequence = 0;
 
-    fb.WriteFrame(frame.data(), frame.size(), 2, 2, 123456ULL, 42ULL);
+    fb.WriteFrame(frame.data(), frame.size(), 2, 2, 123456ULL, 42ULL,
+                  NekoCam::SharedMemory::kFrameDuration30Fps100ns);
 
     EXPECT_TRUE(fb.ReadFrame(out.data(), out.size(), 2, 2, &timestamp100ns, &sequence));
     EXPECT_EQ(frame, out);
@@ -106,19 +109,30 @@ TEST(FrameBufferTest, ReadFrameReturnsTimestampAndSequence) {
 
 TEST(SharedMemoryProtocolTest, InitializeLayoutSupports1080p) {
     NekoCam::SharedMemory::SharedFrameBufferHeader header = {};
-    NekoCam::SharedMemory::InitializeLayout(header, 1920, 1080);
+    NekoCam::SharedMemory::InitializeLayout(header, 1920, 1080,
+                                            NekoCam::SharedMemory::kFrameDuration30Fps100ns);
 
     EXPECT_TRUE(NekoCam::SharedMemory::HasExpectedLayout(header));
     EXPECT_EQ(header.width, 1920U);
     EXPECT_EQ(header.height, 1080U);
+    EXPECT_EQ(header.frameDuration100ns, NekoCam::SharedMemory::kFrameDuration30Fps100ns);
     EXPECT_EQ(header.slotSize, NekoCam::SharedMemory::GetNv12FrameSize(1920, 1080));
 }
 
 TEST(SharedMemoryProtocolTest, RejectsUnsupportedDimensions) {
     NekoCam::SharedMemory::SharedFrameBufferHeader header = {};
-    NekoCam::SharedMemory::InitializeLayout(header, 1280, 720);
+    NekoCam::SharedMemory::InitializeLayout(header, 1280, 720,
+                                            NekoCam::SharedMemory::kFrameDuration30Fps100ns);
     header.width = 1024;
     header.slotSize = static_cast<uint32_t>(NekoCam::SharedMemory::GetNv12FrameSize(1024, 768));
+
+    EXPECT_FALSE(NekoCam::SharedMemory::HasExpectedLayout(header));
+}
+
+TEST(SharedMemoryProtocolTest, RejectsUnsupportedFrameDurationForResolution) {
+    NekoCam::SharedMemory::SharedFrameBufferHeader header = {};
+    NekoCam::SharedMemory::InitializeLayout(header, 1920, 1080,
+                                            NekoCam::SharedMemory::kFrameDuration60Fps100ns);
 
     EXPECT_FALSE(NekoCam::SharedMemory::HasExpectedLayout(header));
 }

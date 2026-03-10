@@ -9,9 +9,12 @@ namespace NekoCam::SharedMemory {
 inline constexpr wchar_t kMappingName[] = L"Local\\NekoCam.FrameBuffer";
 inline constexpr wchar_t kFrameReadyEventName[] = L"Local\\NekoCam.FrameReady";
 inline constexpr uint32_t kMagic = 0x4F4B454Eu;
-inline constexpr uint32_t kVersion = 2;
+inline constexpr uint32_t kVersion = 3;
 inline constexpr uint32_t kFrameWidth = 1280;
 inline constexpr uint32_t kFrameHeight = 720;
+inline constexpr uint64_t kFrameDuration30Fps100ns = 333333;
+inline constexpr uint64_t kFrameDuration60Fps100ns = 166667;
+inline constexpr uint64_t kDefaultFrameDuration100ns = kFrameDuration30Fps100ns;
 inline constexpr uint32_t kMaxFrameWidth = 1920;
 inline constexpr uint32_t kMaxFrameHeight = 1080;
 inline constexpr uint32_t kSlotCount = 3;
@@ -27,6 +30,12 @@ inline constexpr bool IsSupportedFrameDimensions(uint32_t width, uint32_t height
     return (width == 1280 && height == 720) || (width == 1920 && height == 1080);
 }
 
+inline constexpr bool IsSupportedMode(uint32_t width, uint32_t height, uint64_t frameDuration100ns) {
+    return (width == 1280 && height == 720 && frameDuration100ns == kFrameDuration30Fps100ns) ||
+           (width == 1920 && height == 1080 && frameDuration100ns == kFrameDuration30Fps100ns) ||
+           (width == 1280 && height == 720 && frameDuration100ns == kFrameDuration60Fps100ns);
+}
+
 struct alignas(64) SharedFrameBufferHeader {
     uint32_t magic;
     uint32_t version;
@@ -40,8 +49,9 @@ struct alignas(64) SharedFrameBufferHeader {
     uint32_t reserved1;
     uint64_t sequence;
     uint64_t timestamp100ns;
+    uint64_t frameDuration100ns;
     uint64_t producerHeartbeat100ns;
-    uint64_t reserved[5];
+    uint64_t reserved[4];
 };
 
 static_assert(std::atomic_ref<uint32_t>::required_alignment <= alignof(SharedFrameBufferHeader));
@@ -54,11 +64,12 @@ inline constexpr size_t GetMappingSize(uint32_t slotSize = static_cast<uint32_t>
 
 inline bool HasExpectedLayout(const SharedFrameBufferHeader& header) {
     return header.magic == kMagic && header.version == kVersion &&
-           IsSupportedFrameDimensions(header.width, header.height) && header.slotCount == kSlotCount &&
+           IsSupportedMode(header.width, header.height, header.frameDuration100ns) && header.slotCount == kSlotCount &&
            header.slotSize == GetNv12FrameSize(header.width, header.height) && header.pixelFormat == kPixelFormatNv12;
 }
 
-inline void InitializeLayout(SharedFrameBufferHeader& header, uint32_t width = kFrameWidth, uint32_t height = kFrameHeight) {
+inline void InitializeLayout(SharedFrameBufferHeader& header, uint32_t width = kFrameWidth, uint32_t height = kFrameHeight,
+                             uint64_t frameDuration100ns = kDefaultFrameDuration100ns) {
     header.magic = kMagic;
     header.version = kVersion;
     header.width = width;
@@ -71,6 +82,7 @@ inline void InitializeLayout(SharedFrameBufferHeader& header, uint32_t width = k
     header.reserved1 = 0;
     header.sequence = 0;
     header.timestamp100ns = 0;
+    header.frameDuration100ns = frameDuration100ns;
     header.producerHeartbeat100ns = 0;
     for (auto& value : header.reserved) {
         value = 0;

@@ -112,15 +112,47 @@ bool TryGetAdvertisedMediaType(const CMediaType* pmt, AdvertisedMediaType* adver
     return false;
 }
 
+bool TryGetAdvertisedMediaType(long width, long height, REFERENCE_TIME avgTimePerFrame, const GUID& subtype,
+                               AdvertisedMediaType* advertisedMediaType) {
+    if (advertisedMediaType == nullptr) {
+        return false;
+    }
+
+    for (int index = 0; index < static_cast<int>(GetCapabilityCount()); ++index) {
+        AdvertisedMediaType candidate = {};
+        if (!TryGetAdvertisedMediaType(index, &candidate)) {
+            continue;
+        }
+
+        if (*candidate.subtype == subtype && candidate.mode.width == width && candidate.mode.height == height &&
+            candidate.mode.avgTimePerFrame == avgTimePerFrame) {
+            *advertisedMediaType = candidate;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 }  // namespace
 
 CVCamPin::CVCamPin(HRESULT* phr, CSource* pFilter, LPCWSTR pName)
     : CSourceStream(NAME("NekoCam Virtual Camera Pin"), phr, pFilter, pName) {
+    SetReconnectWhenActive(true);
     GenerateNoMediaFrame(1280, 720);
     GetMediaType(0, &m_mt);
 }
 
 CVCamPin::~CVCamPin() {}
+
+void CVCamPin::ResetTimingState() {
+    m_iFrameNumber = 0;
+    m_hasProducerTimeBase = false;
+    m_producerTimeBase100ns = 0;
+    m_lastProducerTimestamp100ns = 0;
+    m_lastFrameSequence = 0;
+    m_lastSampleStart = 0;
+}
 
 void CVCamPin::LogCurrentMediaType(const char* stage, long bufferCount, long bufferSize) const {
     const auto* pvi = reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.Format());
@@ -185,12 +217,10 @@ HRESULT STDMETHODCALLTYPE CVCamPin::SetFormat(AM_MEDIA_TYPE* pmt) {
     if (FAILED(hr)) return hr;
 
     m_mt = mt;
-    m_iFrameNumber = 0;
-    m_hasProducerTimeBase = false;
-    m_producerTimeBase100ns = 0;
-    m_lastProducerTimestamp100ns = 0;
-    m_lastFrameSequence = 0;
-    m_lastSampleStart = 0;
+    ResetTimingState();
+    m_pendingReconnectWidth = 0;
+    m_pendingReconnectHeight = 0;
+    m_pendingReconnectFrameDuration = 0;
     LogCurrentMediaType("SetFormat");
     return S_OK;
 }
@@ -360,6 +390,45 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
     return S_OK;
 }
 
+HRESULT CVCamPin::ReconnectToMode(long width, long height, REFERENCE_TIME avgTimePerFrame) {
+    AdvertisedMediaType advertisedMediaType = {};
+    if (!TryGetAdvertisedMediaType(width, height, avgTimePerFrame, m_mt.subtype, &advertisedMediaType)) {
+        return VFW_E_TYPE_NOT_ACCEPTED;
+    }
+
+    CMediaType requestedType;
+    HRESULT hr = GetMediaType(0, &requestedType);
+    if (FAILED(hr)) {
+        return hr;
+    }
+
+    VIDEOINFOHEADER* requestedVideoInfo = reinterpret_cast<VIDEOINFOHEADER*>(requestedType.Format());
+    if (requestedVideoInfo == nullptr) {
+        return E_UNEXPECTED;
+    }
+
+    requestedType.SetSubtype(advertisedMediaType.subtype);
+    requestedVideoInfo->bmiHeader.biWidth = width;
+    requestedVideoInfo->bmiHeader.biHeight = height;
+    requestedVideoInfo->AvgTimePerFrame = avgTimePerFrame;
+    requestedVideoInfo->bmiHeader.biBitCount = advertisedMediaType.bitCount;
+    requestedVideoInfo->bmiHeader.biCompression = advertisedMediaType.compression;
+    requestedVideoInfo->bmiHeader.biSizeImage = CalculateImageSize(advertisedMediaType);
+    requestedType.SetSampleSize(requestedVideoInfo->bmiHeader.biSizeImage);
+
+    hr = m_pFilter->ReconnectPin(this, &requestedType);
+    if (SUCCEEDED(hr)) {
+        m_mt = requestedType;
+        ResetTimingState();
+        m_pendingReconnectWidth = 0;
+        m_pendingReconnectHeight = 0;
+        m_pendingReconnectFrameDuration = 0;
+        LogCurrentMediaType("ReconnectToMode");
+    }
+
+    return hr;
+}
+
 HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     long cbData;
     BYTE* pData;
@@ -372,11 +441,31 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     const int height = pvi->bmiHeader.biHeight;
     const REFERENCE_TIME frameDuration = pvi->AvgTimePerFrame;
 
+    CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
+    auto fb = pFilter->GetFrameBuffer();
+    const long bufferedWidth = static_cast<long>(fb->GetWidth());
+    const long bufferedHeight = static_cast<long>(fb->GetHeight());
+    const REFERENCE_TIME bufferedFrameDuration = static_cast<REFERENCE_TIME>(fb->GetFrameDuration100ns());
+    const bool modeChanged = bufferedWidth > 0 && bufferedHeight > 0 && bufferedFrameDuration > 0 &&
+                             (bufferedWidth != width || bufferedHeight != height ||
+                              bufferedFrameDuration != frameDuration);
+
+    if (modeChanged &&
+        (m_pendingReconnectWidth != bufferedWidth || m_pendingReconnectHeight != bufferedHeight ||
+         m_pendingReconnectFrameDuration != bufferedFrameDuration)) {
+        const HRESULT reconnectHr = ReconnectToMode(bufferedWidth, bufferedHeight, bufferedFrameDuration);
+        if (SUCCEEDED(reconnectHr)) {
+            return S_OK;
+        }
+
+        m_pendingReconnectWidth = bufferedWidth;
+        m_pendingReconnectHeight = bufferedHeight;
+        m_pendingReconnectFrameDuration = bufferedFrameDuration;
+    }
+
     pSample->GetPointer(&pData);
     cbData = pSample->GetSize();
 
-    CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
-    auto fb = pFilter->GetFrameBuffer();
     const GUID& subtype = m_mt.subtype;
     uint64_t producerTimestamp100ns = 0;
     uint64_t frameSequence = 0;

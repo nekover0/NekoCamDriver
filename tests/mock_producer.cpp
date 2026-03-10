@@ -91,6 +91,10 @@ size_t GetNv12FrameSize(const ProducerMode& mode) {
     return NekoCam::SharedMemory::GetNv12FrameSize(mode.width, mode.height);
 }
 
+uint64_t GetFrameDuration100ns(const ProducerMode& mode) {
+    return static_cast<uint64_t>(10000000 / mode.fps);
+}
+
 }  // namespace
 
 uint64_t GetSystemTime100ns() {
@@ -181,9 +185,11 @@ int main(int argc, char** argv) {
 
     if (!NekoCam::SharedMemory::HasExpectedLayout(*header) ||
         header->width != static_cast<uint32_t>(selectedMode->width) ||
-        header->height != static_cast<uint32_t>(selectedMode->height)) {
+        header->height != static_cast<uint32_t>(selectedMode->height) ||
+        header->frameDuration100ns != GetFrameDuration100ns(*selectedMode)) {
         std::memset(header, 0, mappingSize);
-        NekoCam::SharedMemory::InitializeLayout(*header, selectedMode->width, selectedMode->height);
+        NekoCam::SharedMemory::InitializeLayout(*header, selectedMode->width, selectedMode->height,
+                                                GetFrameDuration100ns(*selectedMode));
     }
 
     std::cout << "Shared memory ready: " << "Local\\NekoCam.FrameBuffer" << std::endl;
