@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <vector>
 
 #include "FrameBuffer.h"
 #include "FormatConverter.h"
+#include "SharedMemoryProtocol.h"
 
 #ifdef _WIN32
 #include <crtdbg.h>
@@ -56,6 +58,53 @@ TEST(FrameBufferTest, InvalidWriteDoesNotDiscardPreviousValidFrame) {
 
     EXPECT_TRUE(fb.ReadFrame(outData.data(), outData.size()));
     EXPECT_EQ(validData, outData);
+}
+
+TEST(FrameBufferTest, LayoutMismatchReturnsFalse) {
+    FrameBuffer fb(1280, 720, NekoCam::SharedMemory::GetNv12FrameSize(1280, 720));
+
+    std::vector<uint8_t> frame(NekoCam::SharedMemory::GetNv12FrameSize(1280, 720), 0x2A);
+    std::vector<uint8_t> out(frame.size(), 0);
+
+    fb.WriteFrame(frame.data(), frame.size(), 1280, 720);
+
+    EXPECT_FALSE(fb.ReadFrame(out.data(), out.size(), 1920, 1080));
+    EXPECT_TRUE(fb.ReadFrame(out.data(), out.size(), 1280, 720));
+}
+
+TEST(FrameBufferTest, DynamicWriteUpdatesLayout) {
+    FrameBuffer fb(1280, 720, NekoCam::SharedMemory::GetNv12FrameSize(1280, 720));
+
+    const size_t frameSize1080 = NekoCam::SharedMemory::GetNv12FrameSize(1920, 1080);
+    std::vector<uint8_t> frame(frameSize1080, 0x55);
+    std::vector<uint8_t> out(frameSize1080, 0);
+
+    fb.WriteFrame(frame.data(), frame.size(), 1920, 1080);
+
+    EXPECT_EQ(fb.GetWidth(), 1920U);
+    EXPECT_EQ(fb.GetHeight(), 1080U);
+    EXPECT_EQ(fb.GetBufferSize(), frameSize1080);
+    EXPECT_TRUE(fb.ReadFrame(out.data(), out.size(), 1920, 1080));
+    EXPECT_EQ(frame, out);
+}
+
+TEST(SharedMemoryProtocolTest, InitializeLayoutSupports1080p) {
+    NekoCam::SharedMemory::SharedFrameBufferHeader header = {};
+    NekoCam::SharedMemory::InitializeLayout(header, 1920, 1080);
+
+    EXPECT_TRUE(NekoCam::SharedMemory::HasExpectedLayout(header));
+    EXPECT_EQ(header.width, 1920U);
+    EXPECT_EQ(header.height, 1080U);
+    EXPECT_EQ(header.slotSize, NekoCam::SharedMemory::GetNv12FrameSize(1920, 1080));
+}
+
+TEST(SharedMemoryProtocolTest, RejectsUnsupportedDimensions) {
+    NekoCam::SharedMemory::SharedFrameBufferHeader header = {};
+    NekoCam::SharedMemory::InitializeLayout(header, 1280, 720);
+    header.width = 1024;
+    header.slotSize = static_cast<uint32_t>(NekoCam::SharedMemory::GetNv12FrameSize(1024, 768));
+
+    EXPECT_FALSE(NekoCam::SharedMemory::HasExpectedLayout(header));
 }
 
 TEST(FormatConverterTest, ARGBToI420_ColorAccuracy) {

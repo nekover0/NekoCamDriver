@@ -6,7 +6,7 @@ This document describes, based on the current repository code, how an external a
 
 ```text
 Producer App
-  -> convert frames to NV12 1280×720
+  -> convert frames to NV12 in a supported mode
   -> write to shared memory Local\NekoCam.FrameBuffer
   -> update header fields: sequence, publishedSlot, timestamps
   -> SetEvent(Local\NekoCam.FrameReady)
@@ -27,17 +27,16 @@ All protocol constants are defined in `include/SharedMemoryProtocol.h`:
 |------|---------------|
 | Mapping name | `Local\\NekoCam.FrameBuffer` |
 | Event name | `Local\\NekoCam.FrameReady` |
-| Version | `1` |
+| Version | `2` |
 | Pixel format | `NV12` (`kPixelFormatNv12 = 1`) |
-| Width | `1280` |
-| Height | `720` |
+| Supported modes | `1280x720@30`, `1920x1080@30`, `1280x720@60` |
 | Slot count | `3` |
-| Frame size | `1280 * 720 * 3 / 2 = 1,382,400` bytes |
-| Mapping size | `GetMappingSize()` (header + 3 slots) |
+| Frame size | `width * height * 3 / 2` bytes for the active mode |
+| Mapping size | `GetMappingSize()` (header + 3 max-sized slots) |
 
 Important notes:
 
-- The driver accepts only the exact layout (magic, version, width, height, slotCount, slotSize, pixelFormat). Producer must use the same layout.
+- The driver accepts only the exact layout for a supported mode (magic, version, width, height, slotCount, slotSize, pixelFormat). Producer must use the same layout.
 - The mapping and event live in the `Local\\` namespace, so producer and driver must run in the same Windows session.
 - The protocol assumes a single producer; there is no arbitration for multiple concurrent producers.
 
@@ -71,14 +70,14 @@ The driver requires `sequence`, `publishedSlot` and a valid payload to accept a 
 
 ## 4. Frame format requirements
 
-The driver expects NV12 frames of exactly 1280×720.
+The driver expects NV12 frames in one of the supported modes.
 
 NV12 layout (contiguous):
 
 ```text
-[Y plane: 1280 × 720 bytes]
-[UV plane: 1280 × 360 bytes (interleaved U,V)]
-Total = 1,382,400 bytes
+[Y plane: width × height bytes]
+[UV plane: width × height/2 bytes (interleaved U,V)]
+Total = width × height × 3 / 2 bytes
 ```
 
 Practical requirements:
@@ -110,12 +109,12 @@ HANDLE frameReadyEvent = CreateEventW(nullptr, FALSE, FALSE, NekoCam::SharedMemo
 
 Note: `CreateEventW(..., FALSE, FALSE, ...)` creates an auto-reset event (matching the driver's expectation).
 
-Step 2 — initialize layout if mapping is new or layout is invalid:
+Step 2 — initialize layout if mapping is new, layout is invalid, or the producer is switching mode:
 
 ```cpp
 if (!NekoCam::SharedMemory::HasExpectedLayout(*header)) {
     std::memset(header, 0, mappingSize);
-    NekoCam::SharedMemory::InitializeLayout(*header);
+  NekoCam::SharedMemory::InitializeLayout(*header, width, height);
 }
 ```
 
@@ -188,7 +187,7 @@ A minimal publish loop:
 ```text
 while (running) {
   1. Acquire frame from decoder/source
-  2. Convert/repack to contiguous NV12 1280×720
+  2. Convert/repack to contiguous NV12 in the active mode
   3. Mark sequence odd
   4. memcpy to current slot
   5. Update timestamp + heartbeat + publishedSlot
@@ -198,7 +197,7 @@ while (running) {
 }
 ```
 
-`tests/mock_producer.cpp` does `Sleep(33)` between frames to approximate 30 FPS. The protocol does not enforce a specific FPS, but `NekoCamPin` timestamps samples at 30 FPS (`AvgTimePerFrame = 333333`), so publishing near 30 FPS aligns better with consumer timestamps.
+`tests/mock_producer.cpp` sleeps based on the selected mode (`720p30`, `1080p30`, `720p60`). The protocol does not carry FPS explicitly; the producer must publish the same mode the consuming application negotiates with the driver.
 
 ## 8. Minimal reference code (producer helper)
 
@@ -246,6 +245,7 @@ After a correct commit by the producer:
   - memcpy directly for NV12 consumers
   - convert NV12->I420 for I420 consumers
   - convert NV12->YUY2 for YUY2 consumers
+- If the producer publishes a different resolution than the negotiated media type, the driver treats that as a mode mismatch and falls back to the placeholder frame until the published mode matches.
 - The pre-rendered "NekoCam: No Media Connected" frame is shown only before any valid frame has ever been published.
 
 Implications:

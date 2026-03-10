@@ -4,23 +4,61 @@
 
 
 FrameBuffer::FrameBuffer(size_t width, size_t height, size_t bufferSize)
-    : m_width(width), m_height(height), m_has_valid_frame(false) {
+    : m_width(width), m_height(height), m_bufferSize(bufferSize), m_has_valid_frame(false) {
     m_buffer.resize(bufferSize);
 }
 
-void FrameBuffer::WriteFrame(const uint8_t* data, size_t size) {
+void FrameBuffer::Resize(size_t width, size_t height, size_t bufferSize) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_width.store(width, std::memory_order_relaxed);
+    m_height.store(height, std::memory_order_relaxed);
+    m_bufferSize.store(bufferSize, std::memory_order_relaxed);
+    m_buffer.resize(bufferSize);
+    m_has_valid_frame = false;
+}
+
+void FrameBuffer::WriteFrame(const uint8_t* data, size_t size, size_t width, size_t height) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (size == 0) return;
+
+    const bool layoutChanged = m_width.load(std::memory_order_relaxed) != width ||
+                               m_height.load(std::memory_order_relaxed) != height;
+    if (layoutChanged) {
+        m_width.store(width, std::memory_order_relaxed);
+        m_height.store(height, std::memory_order_relaxed);
+        m_bufferSize.store(size, std::memory_order_relaxed);
+        m_buffer.resize(size);
+        m_has_valid_frame = false;
+    }
+
     if (size != m_buffer.size()) return;
 
-    std::lock_guard<std::mutex> lock(m_mutex);
     std::memcpy(m_buffer.data(), data, size);
     m_has_valid_frame = true;
 }
 
-bool FrameBuffer::ReadFrame(uint8_t* out_data, size_t max_size) {
-    if (max_size < m_buffer.size()) return false;
+void FrameBuffer::WriteFrame(const uint8_t* data, size_t size) {
+    WriteFrame(data, size, m_width.load(std::memory_order_relaxed), m_height.load(std::memory_order_relaxed));
+}
 
+bool FrameBuffer::ReadFrame(uint8_t* out_data, size_t max_size, size_t expectedWidth, size_t expectedHeight) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_has_valid_frame) return false;
+    if (m_width.load(std::memory_order_relaxed) != expectedWidth ||
+        m_height.load(std::memory_order_relaxed) != expectedHeight) {
+        return false;
+    }
+    if (max_size < m_buffer.size()) return false;
+
+    std::memcpy(out_data, m_buffer.data(), m_buffer.size());
+    return true;
+}
+
+bool FrameBuffer::ReadFrame(uint8_t* out_data, size_t max_size) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_has_valid_frame) return false;
+    if (max_size < m_buffer.size()) return false;
 
     std::memcpy(out_data, m_buffer.data(), m_buffer.size());
     return true;

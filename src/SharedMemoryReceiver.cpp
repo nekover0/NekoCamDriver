@@ -140,8 +140,13 @@ void SharedMemoryReceiver::ReceiveLoop() {
         }
 
         const auto publishedSlot = NekoCam::SharedMemory::PublishedSlotRef(*m_header).load(std::memory_order_acquire);
-        if (publishedSlot >= m_header->slotCount || m_header->slotSize != tempBuffer.size()) {
+        if (publishedSlot >= m_header->slotCount) {
             continue;
+        }
+
+        const size_t slotSize = m_header->slotSize;
+        if (slotSize != tempBuffer.size()) {
+            tempBuffer.resize(slotSize);
         }
 
         std::memcpy(tempBuffer.data(), NekoCam::SharedMemory::GetSlotData(*m_header, publishedSlot), tempBuffer.size());
@@ -152,7 +157,7 @@ void SharedMemoryReceiver::ReceiveLoop() {
         }
 
         NekoCam::SharedMemory::ProducerHeartbeatRef(*m_header).store(GetSystemTime100ns(), std::memory_order_release);
-        m_frameBuffer->WriteFrame(tempBuffer.data(), tempBuffer.size());
+        m_frameBuffer->WriteFrame(tempBuffer.data(), tempBuffer.size(), m_header->width, m_header->height);
         lastCommittedSequence = endSequence;
     }
 }

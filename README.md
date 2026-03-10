@@ -29,6 +29,8 @@ A lightweight DirectShow virtual camera driver for Windows that receives video f
    - **I420** → Direct `libyuv::NV12ToI420` conversion
    - **YUY2** → Two-step `NV12 → I420 → YUY2` via libyuv
 
+**Supported modes:** `1280x720@30`, `1920x1080@30`, `1280x720@60`
+
 ## Project Structure
 
 ```
@@ -107,17 +109,21 @@ After registration, "**NekoCam Virtual Camera**" will appear in any application'
 
 1. Register the driver (see above).
 2. Open OBS Studio (or any camera app) and select **NekoCam Virtual Camera**.
-3. Run the mock producer:
+3. Run the mock producer in the mode you want to test:
 
 ```powershell
-.\build\tests\Debug\NekoCamMockProducer.exe
+.\build\tests\Debug\NekoCamMockProducer.exe 720p30
+.\build\tests\Debug\NekoCamMockProducer.exe 1080p30
+.\build\tests\Debug\NekoCamMockProducer.exe 720p60
 ```
 
 You should see a moving red rectangle on a cycling blue background in OBS.
 
+The producer does not auto-switch based on the media type chosen by the consumer app. Start the producer in the same mode you expect the app to negotiate.
+
 ### Integration with Your Own Producer
 
-Publish raw **NV12** frames (1280×720, `width * height * 3 / 2` bytes per frame) to the shared-memory mapping:
+Publish raw **NV12** frames in one of the supported modes (`1280x720@30`, `1920x1080@30`, `1280x720@60`) to the shared-memory mapping:
 
 ```
 Local\NekoCam.FrameBuffer
@@ -147,7 +153,8 @@ cmake --build build --config Debug
 **Test Coverage:**
 | Suite | Tests | What it verifies |
 |-------|-------|------------------|
-| `FrameBufferTest` | 3 | Initialization, persistent frame retention, invalid-write protection |
+| `FrameBufferTest` | 5 | Initialization, persistent frame retention, invalid-write protection, dynamic layout handling |
+| `SharedMemoryProtocolTest` | 2 | Dynamic layout validation for supported modes |
 | `FormatConverterTest` | 3 | ARGB→I420, ARGB→NV12, ARGB→YUY2 color accuracy (BT.601 tolerances) |
 
 Memory leak detection is enabled automatically via MSVC CRT debug heap (`_CrtSetDbgFlag`).

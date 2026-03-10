@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -9,7 +10,10 @@ public:
     FrameBuffer(size_t width, size_t height, size_t bufferSize);
     ~FrameBuffer() = default;
 
+    void Resize(size_t width, size_t height, size_t bufferSize);
+    void WriteFrame(const uint8_t* data, size_t size, size_t width, size_t height);
     void WriteFrame(const uint8_t* data, size_t size);
+    bool ReadFrame(uint8_t* out_data, size_t max_size, size_t expectedWidth, size_t expectedHeight);
     bool ReadFrame(uint8_t* out_data, size_t max_size);
     void Clear();
 
@@ -18,8 +22,9 @@ public:
     size_t GetBufferSize() const { return m_buffer.size(); }
 
 private:
-    size_t m_width;
-    size_t m_height;
+    std::atomic<size_t> m_width;
+    std::atomic<size_t> m_height;
+    std::atomic<size_t> m_bufferSize;
     std::vector<uint8_t> m_buffer;
     std::mutex m_mutex;
     bool m_has_valid_frame;

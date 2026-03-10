@@ -9,12 +9,23 @@ namespace NekoCam::SharedMemory {
 inline constexpr wchar_t kMappingName[] = L"Local\\NekoCam.FrameBuffer";
 inline constexpr wchar_t kFrameReadyEventName[] = L"Local\\NekoCam.FrameReady";
 inline constexpr uint32_t kMagic = 0x4F4B454Eu;
-inline constexpr uint32_t kVersion = 1;
+inline constexpr uint32_t kVersion = 2;
 inline constexpr uint32_t kFrameWidth = 1280;
 inline constexpr uint32_t kFrameHeight = 720;
+inline constexpr uint32_t kMaxFrameWidth = 1920;
+inline constexpr uint32_t kMaxFrameHeight = 1080;
 inline constexpr uint32_t kSlotCount = 3;
 inline constexpr uint32_t kPixelFormatNv12 = 1;
-inline constexpr size_t kFrameSize = static_cast<size_t>(kFrameWidth) * kFrameHeight * 3 / 2;
+inline constexpr size_t GetNv12FrameSize(uint32_t width, uint32_t height) {
+    return static_cast<size_t>(width) * height * 3 / 2;
+}
+
+inline constexpr size_t kFrameSize = GetNv12FrameSize(kFrameWidth, kFrameHeight);
+inline constexpr size_t kMaxFrameSize = GetNv12FrameSize(kMaxFrameWidth, kMaxFrameHeight);
+
+inline constexpr bool IsSupportedFrameDimensions(uint32_t width, uint32_t height) {
+    return (width == 1280 && height == 720) || (width == 1920 && height == 1080);
+}
 
 struct alignas(64) SharedFrameBufferHeader {
     uint32_t magic;
@@ -36,23 +47,24 @@ struct alignas(64) SharedFrameBufferHeader {
 static_assert(std::atomic_ref<uint32_t>::required_alignment <= alignof(SharedFrameBufferHeader));
 static_assert(std::atomic_ref<uint64_t>::required_alignment <= alignof(SharedFrameBufferHeader));
 
-inline constexpr size_t GetMappingSize() {
-    return sizeof(SharedFrameBufferHeader) + (kFrameSize * kSlotCount);
+inline constexpr size_t GetMappingSize(uint32_t slotSize = static_cast<uint32_t>(kMaxFrameSize),
+                                       uint32_t slotCount = kSlotCount) {
+    return sizeof(SharedFrameBufferHeader) + (static_cast<size_t>(slotSize) * slotCount);
 }
 
 inline bool HasExpectedLayout(const SharedFrameBufferHeader& header) {
-    return header.magic == kMagic && header.version == kVersion && header.width == kFrameWidth &&
-           header.height == kFrameHeight && header.slotCount == kSlotCount && header.slotSize == kFrameSize &&
-           header.pixelFormat == kPixelFormatNv12;
+    return header.magic == kMagic && header.version == kVersion &&
+           IsSupportedFrameDimensions(header.width, header.height) && header.slotCount == kSlotCount &&
+           header.slotSize == GetNv12FrameSize(header.width, header.height) && header.pixelFormat == kPixelFormatNv12;
 }
 
-inline void InitializeLayout(SharedFrameBufferHeader& header) {
+inline void InitializeLayout(SharedFrameBufferHeader& header, uint32_t width = kFrameWidth, uint32_t height = kFrameHeight) {
     header.magic = kMagic;
     header.version = kVersion;
-    header.width = kFrameWidth;
-    header.height = kFrameHeight;
+    header.width = width;
+    header.height = height;
     header.slotCount = kSlotCount;
-    header.slotSize = static_cast<uint32_t>(kFrameSize);
+    header.slotSize = static_cast<uint32_t>(GetNv12FrameSize(width, height));
     header.pixelFormat = kPixelFormatNv12;
     header.reserved0 = 0;
     header.publishedSlot = 0;

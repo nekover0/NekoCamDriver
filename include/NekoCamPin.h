@@ -34,6 +34,6 @@ public:
 private:
     void GenerateNoMediaFrame(int width, int height);
 
-    int m_iFrameNumber = 0;
+    LONGLONG m_iFrameNumber = 0;
     std::vector<uint8_t> m_noMediaFrame;
 };

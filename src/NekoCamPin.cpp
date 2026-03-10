@@ -1,5 +1,7 @@
 #include "NekoCamPin.h"
 
+#include <array>
+#include <cstring>
 #include <vector>
 
 #include "FormatConverter.h"
@@ -9,9 +11,96 @@
 const GUID MEDIASUBTYPE_I420 = {0x30323449, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 #endif
 
+namespace {
+
+struct VideoMode {
+    LONG width;
+    LONG height;
+    REFERENCE_TIME avgTimePerFrame;
+};
+
+struct AdvertisedMediaType {
+    VideoMode mode;
+    const GUID* subtype;
+    DWORD compression;
+    WORD bitCount;
+};
+
+constexpr std::array<VideoMode, 3> kSupportedModes = {{
+    {1280, 720, 333333},
+    {1920, 1080, 333333},
+    {1280, 720, 166667},
+}};
+
+constexpr size_t kSubtypesPerMode = 3;
+
+size_t GetCapabilityCount() {
+    return kSupportedModes.size() * kSubtypesPerMode;
+}
+
+LONG CalculateImageSize(const AdvertisedMediaType& mediaType) {
+    if (*mediaType.subtype == MEDIASUBTYPE_YUY2) {
+        return mediaType.mode.width * mediaType.mode.height * 2;
+    }
+
+    return mediaType.mode.width * mediaType.mode.height * 3 / 2;
+}
+
+LONGLONG CalculateBitsPerSecond(const AdvertisedMediaType& mediaType) {
+    const auto imageSize = static_cast<LONGLONG>(CalculateImageSize(mediaType));
+    return imageSize * 8 * 10000000LL / mediaType.mode.avgTimePerFrame;
+}
+
+bool TryGetAdvertisedMediaType(int index, AdvertisedMediaType* advertisedMediaType) {
+    if (index < 0 || index >= static_cast<int>(GetCapabilityCount()) || advertisedMediaType == nullptr) {
+        return false;
+    }
+
+    const auto& mode = kSupportedModes[static_cast<size_t>(index) / kSubtypesPerMode];
+    switch (index % static_cast<int>(kSubtypesPerMode)) {
+        case 0:
+            *advertisedMediaType = {mode, &MEDIASUBTYPE_NV12, MAKEFOURCC('N', 'V', '1', '2'), 12};
+            return true;
+        case 1:
+            *advertisedMediaType = {mode, &MEDIASUBTYPE_I420, MAKEFOURCC('I', '4', '2', '0'), 12};
+            return true;
+        case 2:
+            *advertisedMediaType = {mode, &MEDIASUBTYPE_YUY2, MAKEFOURCC('Y', 'U', 'Y', '2'), 16};
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool TryGetAdvertisedMediaType(const CMediaType* pmt, AdvertisedMediaType* advertisedMediaType) {
+    if (pmt == nullptr || pmt->formattype != FORMAT_VideoInfo || pmt->pbFormat == nullptr ||
+        pmt->cbFormat < sizeof(VIDEOINFOHEADER) || advertisedMediaType == nullptr) {
+        return false;
+    }
+
+    const auto* pvi = reinterpret_cast<const VIDEOINFOHEADER*>(pmt->pbFormat);
+    for (int index = 0; index < static_cast<int>(GetCapabilityCount()); ++index) {
+        AdvertisedMediaType candidate = {};
+        if (!TryGetAdvertisedMediaType(index, &candidate)) {
+            continue;
+        }
+
+        if (pmt->subtype == *candidate.subtype && pvi->bmiHeader.biWidth == candidate.mode.width &&
+            pvi->bmiHeader.biHeight == candidate.mode.height && pvi->AvgTimePerFrame == candidate.mode.avgTimePerFrame) {
+            *advertisedMediaType = candidate;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+}  // namespace
+
 CVCamPin::CVCamPin(HRESULT* phr, CSource* pFilter, LPCWSTR pName)
     : CSourceStream(NAME("NekoCam Virtual Camera Pin"), phr, pFilter, pName) {
     GenerateNoMediaFrame(1280, 720);
+    GetMediaType(0, &m_mt);
 }
 
 CVCamPin::~CVCamPin() {}
@@ -73,13 +162,14 @@ HRESULT STDMETHODCALLTYPE CVCamPin::GetFormat(AM_MEDIA_TYPE** ppmt) {
 }
 
 HRESULT STDMETHODCALLTYPE CVCamPin::GetNumberOfCapabilities(int* piCount, int* piSize) {
-    *piCount = 3;
+    *piCount = static_cast<int>(GetCapabilityCount());
     *piSize = sizeof(VIDEO_STREAM_CONFIG_CAPS);
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CVCamPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE** ppmt, BYTE* pSCC) {
-    if (iIndex < 0 || iIndex >= 3) return E_INVALIDARG;
+    AdvertisedMediaType advertisedMediaType = {};
+    if (!TryGetAdvertisedMediaType(iIndex, &advertisedMediaType)) return E_INVALIDARG;
 
     CMediaType mt;
     HRESULT hr = GetMediaType(iIndex, &mt);
@@ -92,30 +182,30 @@ HRESULT STDMETHODCALLTYPE CVCamPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE** pp
     ZeroMemory(pvscc, sizeof(VIDEO_STREAM_CONFIG_CAPS));
     pvscc->guid = FORMAT_VideoInfo;
     pvscc->VideoStandard = AnalogVideo_None;
-    pvscc->InputSize.cx = 1280;
-    pvscc->InputSize.cy = 720;
-    pvscc->MinCroppingSize.cx = 1280;
-    pvscc->MinCroppingSize.cy = 720;
-    pvscc->MaxCroppingSize.cx = 1280;
-    pvscc->MaxCroppingSize.cy = 720;
-    pvscc->CropGranularityX = 1280;
-    pvscc->CropGranularityY = 720;
+    pvscc->InputSize.cx = advertisedMediaType.mode.width;
+    pvscc->InputSize.cy = advertisedMediaType.mode.height;
+    pvscc->MinCroppingSize.cx = advertisedMediaType.mode.width;
+    pvscc->MinCroppingSize.cy = advertisedMediaType.mode.height;
+    pvscc->MaxCroppingSize.cx = advertisedMediaType.mode.width;
+    pvscc->MaxCroppingSize.cy = advertisedMediaType.mode.height;
+    pvscc->CropGranularityX = advertisedMediaType.mode.width;
+    pvscc->CropGranularityY = advertisedMediaType.mode.height;
     pvscc->CropAlignX = 0;
     pvscc->CropAlignY = 0;
-    pvscc->MinOutputSize.cx = 1280;
-    pvscc->MinOutputSize.cy = 720;
-    pvscc->MaxOutputSize.cx = 1280;
-    pvscc->MaxOutputSize.cy = 720;
+    pvscc->MinOutputSize.cx = advertisedMediaType.mode.width;
+    pvscc->MinOutputSize.cy = advertisedMediaType.mode.height;
+    pvscc->MaxOutputSize.cx = advertisedMediaType.mode.width;
+    pvscc->MaxOutputSize.cy = advertisedMediaType.mode.height;
     pvscc->OutputGranularityX = 1;
     pvscc->OutputGranularityY = 1;
     pvscc->StretchTapsX = 0;
     pvscc->StretchTapsY = 0;
     pvscc->ShrinkTapsX = 0;
     pvscc->ShrinkTapsY = 0;
-    pvscc->MinFrameInterval = 333333; // 30 fps
-    pvscc->MaxFrameInterval = 333333; // 30 fps
-    pvscc->MinBitsPerSecond = 1280 * 720 * 30 * 12; // Approximation
-    pvscc->MaxBitsPerSecond = 1280 * 720 * 30 * 16;
+    pvscc->MinFrameInterval = advertisedMediaType.mode.avgTimePerFrame;
+    pvscc->MaxFrameInterval = advertisedMediaType.mode.avgTimePerFrame;
+    pvscc->MinBitsPerSecond = static_cast<LONG>(CalculateBitsPerSecond(advertisedMediaType));
+    pvscc->MaxBitsPerSecond = static_cast<LONG>(CalculateBitsPerSecond(advertisedMediaType));
 
     return S_OK;
 }
@@ -172,9 +262,9 @@ void CVCamPin::GenerateNoMediaFrame(int width, int height) {
 
 HRESULT CVCamPin::GetMediaType(int iPosition, CMediaType* pmt) {
     if (iPosition < 0) return E_INVALIDARG;
-    if (iPosition > 2) return VFW_S_NO_MORE_ITEMS;
+    AdvertisedMediaType advertisedMediaType = {};
+    if (!TryGetAdvertisedMediaType(iPosition, &advertisedMediaType)) return VFW_S_NO_MORE_ITEMS;
 
-    // Define NV12 type as a 720p 30fps default for now
     pmt->SetType(&MEDIATYPE_Video);
     pmt->SetFormatType(&FORMAT_VideoInfo);
 
@@ -183,27 +273,14 @@ HRESULT CVCamPin::GetMediaType(int iPosition, CMediaType* pmt) {
 
     ZeroMemory(pvi, sizeof(VIDEOINFOHEADER));
     pvi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    pvi->bmiHeader.biWidth = 1280;
-    pvi->bmiHeader.biHeight = 720;
+    pvi->bmiHeader.biWidth = advertisedMediaType.mode.width;
+    pvi->bmiHeader.biHeight = advertisedMediaType.mode.height;
     pvi->bmiHeader.biPlanes = 1;
-    pvi->AvgTimePerFrame = 333333;  // 30 fps
-
-    if (iPosition == 0) {
-        pmt->SetSubtype(&MEDIASUBTYPE_NV12);
-        pvi->bmiHeader.biBitCount = 12;
-        pvi->bmiHeader.biCompression = MAKEFOURCC('N', 'V', '1', '2');
-        pvi->bmiHeader.biSizeImage = 1280 * 720 * 3 / 2;
-    } else if (iPosition == 1) {
-        pmt->SetSubtype(&MEDIASUBTYPE_I420);
-        pvi->bmiHeader.biBitCount = 12;
-        pvi->bmiHeader.biCompression = MAKEFOURCC('I', '4', '2', '0');
-        pvi->bmiHeader.biSizeImage = 1280 * 720 * 3 / 2;
-    } else if (iPosition == 2) {
-        pmt->SetSubtype(&MEDIASUBTYPE_YUY2);
-        pvi->bmiHeader.biBitCount = 16;
-        pvi->bmiHeader.biCompression = MAKEFOURCC('Y', 'U', 'Y', '2');
-        pvi->bmiHeader.biSizeImage = 1280 * 720 * 2;
-    }
+    pvi->AvgTimePerFrame = advertisedMediaType.mode.avgTimePerFrame;
+    pmt->SetSubtype(advertisedMediaType.subtype);
+    pvi->bmiHeader.biBitCount = advertisedMediaType.bitCount;
+    pvi->bmiHeader.biCompression = advertisedMediaType.compression;
+    pvi->bmiHeader.biSizeImage = CalculateImageSize(advertisedMediaType);
 
     pmt->SetSampleSize(pvi->bmiHeader.biSizeImage);
     return S_OK;
@@ -212,15 +289,12 @@ HRESULT CVCamPin::GetMediaType(int iPosition, CMediaType* pmt) {
 HRESULT CVCamPin::CheckMediaType(const CMediaType* pmt) {
     if (pmt == nullptr) return E_POINTER;
     if (pmt->majortype != MEDIATYPE_Video) return VFW_E_TYPE_NOT_ACCEPTED;
-    if (pmt->subtype != MEDIASUBTYPE_NV12 && pmt->subtype != MEDIASUBTYPE_I420 && pmt->subtype != MEDIASUBTYPE_YUY2) {
-        return VFW_E_TYPE_NOT_ACCEPTED;
-    }
     if (pmt->formattype != FORMAT_VideoInfo || pmt->pbFormat == nullptr || pmt->cbFormat < sizeof(VIDEOINFOHEADER)) {
         return VFW_E_TYPE_NOT_ACCEPTED;
     }
-    
-    VIDEOINFOHEADER* pvi = (VIDEOINFOHEADER*)pmt->pbFormat;
-    if (pvi->bmiHeader.biWidth != 1280 || pvi->bmiHeader.biHeight != 720) {
+
+    AdvertisedMediaType advertisedMediaType = {};
+    if (!TryGetAdvertisedMediaType(pmt, &advertisedMediaType)) {
         return VFW_E_TYPE_NOT_ACCEPTED;
     }
 
@@ -248,6 +322,14 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
 HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     long cbData;
     BYTE* pData;
+    auto* pvi = reinterpret_cast<VIDEOINFOHEADER*>(m_mt.Format());
+    if (pvi == nullptr) {
+        return E_UNEXPECTED;
+    }
+
+    const int width = pvi->bmiHeader.biWidth;
+    const int height = pvi->bmiHeader.biHeight;
+    const REFERENCE_TIME frameDuration = pvi->AvgTimePerFrame;
 
     pSample->GetPointer(&pData);
     cbData = pSample->GetSize();
@@ -255,11 +337,8 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
     auto fb = pFilter->GetFrameBuffer();
 
-    int width = static_cast<int>(fb->GetWidth());
-    int height = static_cast<int>(fb->GetHeight());
-
-    std::vector<uint8_t> nv12Data(fb->GetBufferSize());
-    bool hasData = fb->ReadFrame(nv12Data.data(), nv12Data.size());
+    std::vector<uint8_t> nv12Data(static_cast<size_t>(cbData));
+    bool hasData = fb->ReadFrame(nv12Data.data(), nv12Data.size(), width, height);
 
     if (hasData) {
         const GUID& subtype = m_mt.subtype;
@@ -311,8 +390,8 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
         }
     }
 
-    REFERENCE_TIME rtStart = m_iFrameNumber * 333333;
-    REFERENCE_TIME rtStop = rtStart + 333333;
+    REFERENCE_TIME rtStart = m_iFrameNumber * frameDuration;
+    REFERENCE_TIME rtStop = rtStart + frameDuration;
     pSample->SetTime(&rtStart, &rtStop);
 
     m_iFrameNumber++;
