@@ -2,6 +2,7 @@
 #include <streams.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 
@@ -33,7 +34,9 @@ public:
 
 private:
     void GenerateNoMediaFrame(int width, int height);
+    void LogCurrentMediaType(const char* stage, long bufferCount = 0, long bufferSize = 0) const;
 
     LONGLONG m_iFrameNumber = 0;
     std::vector<uint8_t> m_noMediaFrame;
+    std::vector<uint8_t> m_frameScratch;
 };

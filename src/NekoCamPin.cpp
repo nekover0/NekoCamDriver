@@ -1,7 +1,9 @@
 #include "NekoCamPin.h"
 
 #include <array>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "FormatConverter.h"
@@ -33,6 +35,20 @@ constexpr std::array<VideoMode, 3> kSupportedModes = {{
 }};
 
 constexpr size_t kSubtypesPerMode = 3;
+
+const char* GetSubtypeName(const GUID& subtype) {
+    if (subtype == MEDIASUBTYPE_NV12) {
+        return "NV12";
+    }
+    if (subtype == MEDIASUBTYPE_I420) {
+        return "I420";
+    }
+    if (subtype == MEDIASUBTYPE_YUY2) {
+        return "YUY2";
+    }
+
+    return "UNKNOWN";
+}
 
 size_t GetCapabilityCount() {
     return kSupportedModes.size() * kSubtypesPerMode;
@@ -105,6 +121,21 @@ CVCamPin::CVCamPin(HRESULT* phr, CSource* pFilter, LPCWSTR pName)
 
 CVCamPin::~CVCamPin() {}
 
+void CVCamPin::LogCurrentMediaType(const char* stage, long bufferCount, long bufferSize) const {
+    const auto* pvi = reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.Format());
+    if (pvi == nullptr) {
+        return;
+    }
+
+    const double fps = pvi->AvgTimePerFrame > 0 ? 10000000.0 / static_cast<double>(pvi->AvgTimePerFrame) : 0.0;
+    char message[256] = {};
+    std::snprintf(message, sizeof(message),
+                  "[NekoCam] %s subtype=%s size=%ldx%ld fps=%.2f buffers=%ld sampleBytes=%ld\n", stage,
+                  GetSubtypeName(m_mt.subtype), pvi->bmiHeader.biWidth, pvi->bmiHeader.biHeight, fps, bufferCount,
+                  bufferSize > 0 ? bufferSize : pvi->bmiHeader.biSizeImage);
+    OutputDebugStringA(message);
+}
+
 STDMETHODIMP CVCamPin::NonDelegatingQueryInterface(REFIID riid, void** ppv) {
     if (riid == IID_IAMStreamConfig) {
         return GetInterface(static_cast<IAMStreamConfig*>(this), ppv);
@@ -153,6 +184,8 @@ HRESULT STDMETHODCALLTYPE CVCamPin::SetFormat(AM_MEDIA_TYPE* pmt) {
     if (FAILED(hr)) return hr;
 
     m_mt = mt;
+    m_iFrameNumber = 0;
+    LogCurrentMediaType("SetFormat");
     return S_OK;
 }
 
@@ -316,6 +349,8 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
     if (Actual.cbBuffer < pProperties->cbBuffer) {
         return E_FAIL;
     }
+
+    LogCurrentMediaType("DecideBufferSize", Actual.cBuffers, Actual.cbBuffer);
     return S_OK;
 }
 
@@ -336,16 +371,20 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
 
     CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
     auto fb = pFilter->GetFrameBuffer();
+    const GUID& subtype = m_mt.subtype;
 
-    std::vector<uint8_t> nv12Data(static_cast<size_t>(cbData));
-    bool hasData = fb->ReadFrame(nv12Data.data(), nv12Data.size(), width, height);
+    bool hasData = false;
+    if (subtype == MEDIASUBTYPE_NV12) {
+        hasData = fb->ReadFrame(pData, static_cast<size_t>(cbData), width, height);
+    } else {
+        if (m_frameScratch.size() != static_cast<size_t>(width * height * 3 / 2)) {
+            m_frameScratch.resize(static_cast<size_t>(width * height * 3 / 2));
+        }
+        hasData = fb->ReadFrame(m_frameScratch.data(), m_frameScratch.size(), width, height);
+    }
 
     if (hasData) {
-        const GUID& subtype = m_mt.subtype;
-
-        if (subtype == MEDIASUBTYPE_NV12) {
-            std::memcpy(pData, nv12Data.data(), cbData);
-        } else if (subtype == MEDIASUBTYPE_I420) {
+        if (subtype == MEDIASUBTYPE_I420) {
             uint8_t* dst_y = pData;
             int dst_stride_y = width;
             uint8_t* dst_u = pData + (width * height);
@@ -353,21 +392,19 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
             uint8_t* dst_v = pData + (width * height) + (width * height / 4);
             int dst_stride_v = width / 2;
 
-            FormatConverter::NV12ToI420(nv12Data.data(), width, nv12Data.data() + (width * height), width,
+            FormatConverter::NV12ToI420(m_frameScratch.data(), width, m_frameScratch.data() + (width * height), width,
                                         dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v, width, height);
         } else if (subtype == MEDIASUBTYPE_YUY2) {
             uint8_t* dst_yuy2 = pData;
             int dst_stride_yuy2 = width * 2;
 
-            FormatConverter::NV12ToYUY2(nv12Data.data(), width, nv12Data.data() + (width * height), width,
+            FormatConverter::NV12ToYUY2(m_frameScratch.data(), width, m_frameScratch.data() + (width * height), width,
                                         dst_yuy2, dst_stride_yuy2, width, height);
         }
     } else {
         if (m_noMediaFrame.size() != static_cast<size_t>(width * height * 3 / 2)) {
             GenerateNoMediaFrame(width, height);
         }
-
-        const GUID& subtype = m_mt.subtype;
 
         if (subtype == MEDIASUBTYPE_NV12) {
             std::memcpy(pData, m_noMediaFrame.data(), cbData);
