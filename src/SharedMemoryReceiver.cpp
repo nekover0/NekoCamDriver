@@ -5,6 +5,8 @@
 
 namespace {
 
+constexpr uint64_t kDisconnectTimeout100ns = 10000000ULL;
+
 uint64_t GetSystemTime100ns() {
     FILETIME fileTime;
     GetSystemTimeAsFileTime(&fileTime);
@@ -13,6 +15,11 @@ uint64_t GetSystemTime100ns() {
     value.LowPart = fileTime.dwLowDateTime;
     value.HighPart = fileTime.dwHighDateTime;
     return value.QuadPart;
+}
+
+uint64_t GetDisconnectThreshold100ns(uint64_t frameDuration100ns) {
+    const uint64_t frameBudget100ns = frameDuration100ns * 30ULL;
+    return frameBudget100ns > kDisconnectTimeout100ns ? frameBudget100ns : kDisconnectTimeout100ns;
 }
 
 }  // namespace
@@ -109,6 +116,7 @@ void SharedMemoryReceiver::CloseSharedMemory() {
 void SharedMemoryReceiver::ReceiveLoop() {
     std::vector<uint8_t> tempBuffer(m_frameBuffer->GetBufferSize());
     uint64_t lastCommittedSequence = 0;
+    uint64_t lastFrameArrival100ns = 0;
 
     while (m_running) {
         if (!OpenOrCreateSharedMemory()) {
@@ -131,6 +139,13 @@ void SharedMemoryReceiver::ReceiveLoop() {
             CloseSharedMemory();
             Sleep(50);
             continue;
+        }
+
+        const auto now100ns = GetSystemTime100ns();
+        if (lastFrameArrival100ns != 0 &&
+            now100ns - lastFrameArrival100ns > GetDisconnectThreshold100ns(m_header->frameDuration100ns)) {
+            m_frameBuffer->Clear();
+            lastFrameArrival100ns = 0;
         }
 
         const auto startSequence = NekoCam::SharedMemory::SequenceRef(*m_header).load(std::memory_order_acquire);
@@ -160,6 +175,7 @@ void SharedMemoryReceiver::ReceiveLoop() {
         NekoCam::SharedMemory::ProducerHeartbeatRef(*m_header).store(GetSystemTime100ns(), std::memory_order_release);
         m_frameBuffer->WriteFrame(tempBuffer.data(), tempBuffer.size(), m_header->width, m_header->height,
                                   frameTimestamp100ns, endSequence, m_header->frameDuration100ns);
+        lastFrameArrival100ns = now100ns;
         lastCommittedSequence = endSequence;
     }
 }

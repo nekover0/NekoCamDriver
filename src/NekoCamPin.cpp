@@ -138,8 +138,7 @@ bool TryGetAdvertisedMediaType(long width, long height, REFERENCE_TIME avgTimePe
 
 CVCamPin::CVCamPin(HRESULT* phr, CSource* pFilter, LPCWSTR pName)
     : CSourceStream(NAME("NekoCam Virtual Camera Pin"), phr, pFilter, pName) {
-    SetReconnectWhenActive(true);
-    GenerateNoMediaFrame(1280, 720);
+    EnsurePlaceholderFrame(1280, 720, L"No input connected");
     GetMediaType(0, &m_mt);
 }
 
@@ -152,6 +151,46 @@ void CVCamPin::ResetTimingState() {
     m_lastProducerTimestamp100ns = 0;
     m_lastFrameSequence = 0;
     m_lastSampleStart = 0;
+}
+
+void CVCamPin::CaptureBufferedModeAsPending() {
+    auto* pvi = reinterpret_cast<VIDEOINFOHEADER*>(m_mt.Format());
+    if (pvi == nullptr) {
+        return;
+    }
+
+    CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
+    auto fb = pFilter->GetFrameBuffer();
+    const long bufferedWidth = static_cast<long>(fb->GetWidth());
+    const long bufferedHeight = static_cast<long>(fb->GetHeight());
+    const REFERENCE_TIME bufferedFrameDuration = static_cast<REFERENCE_TIME>(fb->GetFrameDuration100ns());
+    const bool modeChanged = bufferedWidth > 0 && bufferedHeight > 0 && bufferedFrameDuration > 0 &&
+                             (bufferedWidth != pvi->bmiHeader.biWidth || bufferedHeight != pvi->bmiHeader.biHeight ||
+                              bufferedFrameDuration != pvi->AvgTimePerFrame);
+
+    if (!modeChanged) {
+        return;
+    }
+
+    m_pendingModeWidth = bufferedWidth;
+    m_pendingModeHeight = bufferedHeight;
+    m_pendingModeFrameDuration = bufferedFrameDuration;
+}
+
+void CVCamPin::ApplyPendingModeIfInactive() {
+    if (m_pFilter->IsActive()) {
+        return;
+    }
+
+    if (m_pendingModeWidth <= 0 || m_pendingModeHeight <= 0 || m_pendingModeFrameDuration <= 0) {
+        return;
+    }
+
+    if (SUCCEEDED(ApplyModeAsCurrentFormat(m_pendingModeWidth, m_pendingModeHeight, m_pendingModeFrameDuration))) {
+        m_pendingModeWidth = 0;
+        m_pendingModeHeight = 0;
+        m_pendingModeFrameDuration = 0;
+    }
 }
 
 void CVCamPin::LogCurrentMediaType(const char* stage, long bufferCount, long bufferSize) const {
@@ -218,14 +257,15 @@ HRESULT STDMETHODCALLTYPE CVCamPin::SetFormat(AM_MEDIA_TYPE* pmt) {
 
     m_mt = mt;
     ResetTimingState();
-    m_pendingReconnectWidth = 0;
-    m_pendingReconnectHeight = 0;
-    m_pendingReconnectFrameDuration = 0;
+    m_pendingModeWidth = 0;
+    m_pendingModeHeight = 0;
+    m_pendingModeFrameDuration = 0;
     LogCurrentMediaType("SetFormat");
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CVCamPin::GetFormat(AM_MEDIA_TYPE** ppmt) {
+    ApplyPendingModeIfInactive();
     *ppmt = CreateMediaType(&m_mt);
     return S_OK;
 }
@@ -279,7 +319,16 @@ HRESULT STDMETHODCALLTYPE CVCamPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE** pp
     return S_OK;
 }
 
-void CVCamPin::GenerateNoMediaFrame(int width, int height) {
+void CVCamPin::EnsurePlaceholderFrame(int width, int height, const wchar_t* text) {
+    if (text == nullptr) {
+        text = L"No input connected";
+    }
+
+    if (m_noMediaFrame.size() == static_cast<size_t>(width * height * 3 / 2) && m_placeholderText == text) {
+        return;
+    }
+
+    m_placeholderText = text;
     m_noMediaFrame.resize(width * height * 3 / 2);
 
     HDC hdc = CreateCompatibleDC(NULL);
@@ -312,8 +361,7 @@ void CVCamPin::GenerateNoMediaFrame(int width, int height) {
     SetTextColor(hdc, RGB(200, 200, 200));
     SetBkMode(hdc, TRANSPARENT);
 
-    LPCWSTR text = L"NekoCam: No Media Connected";
-    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, m_placeholderText.c_str(), -1, &rc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
 
     SelectObject(hdc, hOldFont);
     DeleteObject(hFont);
@@ -331,8 +379,29 @@ void CVCamPin::GenerateNoMediaFrame(int width, int height) {
 
 HRESULT CVCamPin::GetMediaType(int iPosition, CMediaType* pmt) {
     if (iPosition < 0) return E_INVALIDARG;
+
+    ApplyPendingModeIfInactive();
+
+    std::array<int, kSupportedModes.size()> modeOrder = {0, 1, 2};
+    const auto* currentVideoInfo = reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.Format());
+    if (currentVideoInfo != nullptr) {
+        for (size_t modeIndex = 0; modeIndex < kSupportedModes.size(); ++modeIndex) {
+            if (kSupportedModes[modeIndex].width == currentVideoInfo->bmiHeader.biWidth &&
+                kSupportedModes[modeIndex].height == currentVideoInfo->bmiHeader.biHeight &&
+                kSupportedModes[modeIndex].avgTimePerFrame == currentVideoInfo->AvgTimePerFrame) {
+                std::swap(modeOrder[0], modeOrder[modeIndex]);
+                break;
+            }
+        }
+    }
+
+    if (iPosition >= static_cast<int>(GetCapabilityCount())) return VFW_S_NO_MORE_ITEMS;
+
+    const int modeIndex = modeOrder[static_cast<size_t>(iPosition) / kSubtypesPerMode];
+    const int remappedIndex = modeIndex * static_cast<int>(kSubtypesPerMode) + (iPosition % static_cast<int>(kSubtypesPerMode));
+
     AdvertisedMediaType advertisedMediaType = {};
-    if (!TryGetAdvertisedMediaType(iPosition, &advertisedMediaType)) return VFW_S_NO_MORE_ITEMS;
+    if (!TryGetAdvertisedMediaType(remappedIndex, &advertisedMediaType)) return VFW_S_NO_MORE_ITEMS;
 
     pmt->SetType(&MEDIATYPE_Video);
     pmt->SetFormatType(&FORMAT_VideoInfo);
@@ -390,7 +459,7 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
     return S_OK;
 }
 
-HRESULT CVCamPin::ReconnectToMode(long width, long height, REFERENCE_TIME avgTimePerFrame) {
+HRESULT CVCamPin::ApplyModeAsCurrentFormat(long width, long height, REFERENCE_TIME avgTimePerFrame) {
     AdvertisedMediaType advertisedMediaType = {};
     if (!TryGetAdvertisedMediaType(width, height, avgTimePerFrame, m_mt.subtype, &advertisedMediaType)) {
         return VFW_E_TYPE_NOT_ACCEPTED;
@@ -416,17 +485,11 @@ HRESULT CVCamPin::ReconnectToMode(long width, long height, REFERENCE_TIME avgTim
     requestedVideoInfo->bmiHeader.biSizeImage = CalculateImageSize(advertisedMediaType);
     requestedType.SetSampleSize(requestedVideoInfo->bmiHeader.biSizeImage);
 
-    hr = m_pFilter->ReconnectPin(this, &requestedType);
-    if (SUCCEEDED(hr)) {
-        m_mt = requestedType;
-        ResetTimingState();
-        m_pendingReconnectWidth = 0;
-        m_pendingReconnectHeight = 0;
-        m_pendingReconnectFrameDuration = 0;
-        LogCurrentMediaType("ReconnectToMode");
-    }
-
-    return hr;
+    m_mt = requestedType;
+    ResetTimingState();
+    EnsurePlaceholderFrame(width, height, L"No input connected");
+    LogCurrentMediaType("ApplyPendingMode");
+    return S_OK;
 }
 
 HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
@@ -441,27 +504,10 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     const int height = pvi->bmiHeader.biHeight;
     const REFERENCE_TIME frameDuration = pvi->AvgTimePerFrame;
 
+    CaptureBufferedModeAsPending();
+
     CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
     auto fb = pFilter->GetFrameBuffer();
-    const long bufferedWidth = static_cast<long>(fb->GetWidth());
-    const long bufferedHeight = static_cast<long>(fb->GetHeight());
-    const REFERENCE_TIME bufferedFrameDuration = static_cast<REFERENCE_TIME>(fb->GetFrameDuration100ns());
-    const bool modeChanged = bufferedWidth > 0 && bufferedHeight > 0 && bufferedFrameDuration > 0 &&
-                             (bufferedWidth != width || bufferedHeight != height ||
-                              bufferedFrameDuration != frameDuration);
-
-    if (modeChanged &&
-        (m_pendingReconnectWidth != bufferedWidth || m_pendingReconnectHeight != bufferedHeight ||
-         m_pendingReconnectFrameDuration != bufferedFrameDuration)) {
-        const HRESULT reconnectHr = ReconnectToMode(bufferedWidth, bufferedHeight, bufferedFrameDuration);
-        if (SUCCEEDED(reconnectHr)) {
-            return S_OK;
-        }
-
-        m_pendingReconnectWidth = bufferedWidth;
-        m_pendingReconnectHeight = bufferedHeight;
-        m_pendingReconnectFrameDuration = bufferedFrameDuration;
-    }
 
     pSample->GetPointer(&pData);
     cbData = pSample->GetSize();
@@ -500,9 +546,11 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
                                         dst_yuy2, dst_stride_yuy2, width, height);
         }
     } else {
-        if (m_noMediaFrame.size() != static_cast<size_t>(width * height * 3 / 2)) {
-            GenerateNoMediaFrame(width, height);
-        }
+        const bool hasPendingModeChange = m_pendingModeWidth > 0 && m_pendingModeHeight > 0 &&
+                                          m_pendingModeFrameDuration > 0;
+        EnsurePlaceholderFrame(
+            width, height,
+            hasPendingModeChange ? L"Resolution changed, please change the resolution" : L"No input connected");
 
         if (subtype == MEDIASUBTYPE_NV12) {
             std::memcpy(pData, m_noMediaFrame.data(), cbData);
