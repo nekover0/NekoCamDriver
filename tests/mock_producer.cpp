@@ -1,5 +1,7 @@
 #include <windows.h>
 
+#include <mmsystem.h>
+
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -18,6 +20,44 @@ struct ProducerMode {
     int height;
     int fps;
     std::string_view name;
+};
+
+class FramePacer {
+public:
+    explicit FramePacer(int fps)
+        : m_frameInterval(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(1.0 / static_cast<double>(fps)))) {
+        m_nextDeadline = std::chrono::steady_clock::now() + m_frameInterval;
+    }
+
+    void WaitForNextFrame() {
+        using namespace std::chrono_literals;
+
+        while (true) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= m_nextDeadline) {
+                break;
+            }
+
+            const auto remaining = m_nextDeadline - now;
+            if (remaining > 2ms) {
+                std::this_thread::sleep_for(remaining - 1ms);
+            } else {
+                SwitchToThread();
+            }
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now - m_nextDeadline > (m_frameInterval * 2)) {
+            m_nextDeadline = now + m_frameInterval;
+        } else {
+            m_nextDeadline += m_frameInterval;
+        }
+    }
+
+private:
+    std::chrono::steady_clock::duration m_frameInterval;
+    std::chrono::steady_clock::time_point m_nextDeadline;
 };
 
 constexpr int kBytesPerArgbPixel = 4;
@@ -93,9 +133,14 @@ void GenerateTestFrame(std::vector<uint8_t>& buffer, int frameIndex, const Produ
 int main(int argc, char** argv) {
     std::cout << "Starting Mock Producer..." << std::endl;
 
+    const MMRESULT timerResult = timeBeginPeriod(1);
+
     const auto* selectedMode = ParseMode(argc, argv);
     if (selectedMode == nullptr) {
         std::cerr << "Unsupported mode. Use one of: 720p30, 1080p30, 720p60" << std::endl;
+        if (timerResult == TIMERR_NOERROR) {
+            timeEndPeriod(1);
+        }
         return 1;
     }
 
@@ -106,6 +151,9 @@ int main(int argc, char** argv) {
                                               NekoCam::SharedMemory::kMappingName);
     if (mappingHandle == nullptr) {
         std::cerr << "Failed to create shared memory. Error: " << GetLastError() << std::endl;
+        if (timerResult == TIMERR_NOERROR) {
+            timeEndPeriod(1);
+        }
         return 1;
     }
 
@@ -114,6 +162,9 @@ int main(int argc, char** argv) {
     if (header == nullptr) {
         std::cerr << "Failed to map shared memory. Error: " << GetLastError() << std::endl;
         CloseHandle(mappingHandle);
+        if (timerResult == TIMERR_NOERROR) {
+            timeEndPeriod(1);
+        }
         return 1;
     }
 
@@ -122,6 +173,9 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to create frame-ready event. Error: " << GetLastError() << std::endl;
         UnmapViewOfFile(header);
         CloseHandle(mappingHandle);
+        if (timerResult == TIMERR_NOERROR) {
+            timeEndPeriod(1);
+        }
         return 1;
     }
 
@@ -136,6 +190,7 @@ int main(int argc, char** argv) {
 
     std::vector<uint8_t> argbBuffer(GetArgbFrameSize(*selectedMode));
     std::vector<uint8_t> nv12Buffer(GetNv12FrameSize(*selectedMode));
+    FramePacer pacer(selectedMode->fps);
     int frameIndex = 0;
     uint32_t nextSlot = 0;
 
@@ -170,11 +225,14 @@ int main(int argc, char** argv) {
             std::cout << "Sent " << frameIndex << " frames..." << std::endl;
         }
 
-        Sleep(1000 / selectedMode->fps);
+        pacer.WaitForNextFrame();
     }
 
     CloseHandle(frameReadyEvent);
     UnmapViewOfFile(header);
     CloseHandle(mappingHandle);
+    if (timerResult == TIMERR_NOERROR) {
+        timeEndPeriod(1);
+    }
     return 0;
 }

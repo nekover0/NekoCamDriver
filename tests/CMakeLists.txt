@@ -20,4 +20,4 @@ gtest_discover_tests(NekoCamTests)
 
 add_executable(NekoCamMockProducer mock_producer.cpp)
 target_include_directories(NekoCamMockProducer PUBLIC ../include ${libyuv_SOURCE_DIR}/include)
-target_link_libraries(NekoCamMockProducer PRIVATE yuv)
+target_link_libraries(NekoCamMockProducer PRIVATE yuv winmm.lib)
