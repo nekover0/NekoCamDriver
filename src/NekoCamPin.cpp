@@ -306,7 +306,7 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
     HRESULT hr = NOERROR;
 
     VIDEOINFOHEADER* pvi = (VIDEOINFOHEADER*)m_mt.Format();
-    pProperties->cBuffers = 1;
+    pProperties->cBuffers = 3;
     pProperties->cbBuffer = pvi->bmiHeader.biSizeImage;
 
     ALLOCATOR_PROPERTIES Actual;
