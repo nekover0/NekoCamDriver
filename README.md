@@ -1,13 +1,13 @@
 # NekoCam Virtual Camera Driver
 
-A lightweight DirectShow virtual camera driver for Windows that receives video frames over a Named Pipe and exposes them as a standard webcam device to any application (OBS Studio, Discord, Google Meet, Zoom, etc.).
+A lightweight DirectShow virtual camera driver for Windows that receives video frames over shared memory and exposes them as a standard webcam device to any application (OBS Studio, Discord, Google Meet, Zoom, etc.).
 
 > **Use Case:** Turn your phone into a wireless webcam — stream camera frames from an Android/iOS companion app to this driver over LAN or USB, and it appears as a native camera on your PC.
 
 ## Architecture
 
 ```
-┌──────────────┐    Network/USB     ┌──────────────────┐   Named Pipe    ┌─────────────────────┐
+┌──────────────┐    Network/USB     ┌──────────────────┐  Shared Memory  ┌─────────────────────┐
 │  Phone App   │ ──────────────────>│  Desktop App     │ ──────────────> │  NekoCam Driver     │
 │  (Camera)    │   H.264 / MJPEG   │  (C# / Avalonia) │    NV12 Raw     │  (DirectShow .ax)   │
 └──────────────┘                    └──────────────────┘                 └─────────┬───────────┘
@@ -23,11 +23,13 @@ A lightweight DirectShow virtual camera driver for Windows that receives video f
 ### Data Flow
 
 1. **Phone → Desktop App**: Compressed stream (H.264/MJPEG) over Wi-Fi or USB ADB.
-2. **Desktop App → Driver**: Decoded **NV12** frames (12 bpp, ~62.5% smaller than ARGB) sent via Named Pipe `\\.\pipe\NekoCamPipe`.
+2. **Desktop App → Driver**: Decoded **NV12** frames (12 bpp, ~62.5% smaller than ARGB) published into shared memory `Local\\NekoCam.FrameBuffer`.
 3. **Driver → Consumer Apps**: The driver negotiates the best format with the requesting application:
    - **NV12** → Zero-copy `memcpy` (fastest path, preferred by most modern apps)
    - **I420** → Direct `libyuv::NV12ToI420` conversion
    - **YUY2** → Two-step `NV12 → I420 → YUY2` via libyuv
+
+**Supported modes:** `1280x720@30`, `1920x1080@30`, `1280x720@60`
 
 ## Project Structure
 
@@ -37,23 +39,24 @@ NekoCamDriver/
 ├── include/
 │   ├── Filters.h               # COM GUIDs for the DirectShow filter
 │   ├── FormatConverter.h        # Color space conversion API (ARGB↔NV12↔I420↔YUY2)
-│   ├── FrameBuffer.h           # Thread-safe double buffer for IPC frames
-│   ├── NamedPipeReceiver.h     # Named Pipe client (reads NV12 from producer)
+│   ├── FrameBuffer.h           # Thread-safe last-valid-frame cache
+│   ├── SharedMemoryProtocol.h  # Shared-memory layout and synchronization contract
+│   ├── SharedMemoryReceiver.h  # Shared-memory reader (latest committed NV12)
 │   ├── NekoCamFilter.h         # DirectShow CSource filter
 │   └── NekoCamPin.h            # DirectShow CSourceStream pin
 ├── src/
 │   ├── CMakeLists.txt          # Driver library build target (.ax)
 │   ├── dllmain.cpp             # COM exports & DllRegisterServer
 │   ├── FormatConverter.cpp     # libyuv wrapper implementations
-│   ├── FrameBuffer.cpp         # Mutex-guarded frame storage
-│   ├── NamedPipeReceiver.cpp   # Pipe read loop with auto-reconnect
-│   ├── NekoCamFilter.cpp       # Filter initialization & FrameBuffer ownership
+│   ├── FrameBuffer.cpp         # Mutex-guarded last-valid-frame storage
+│   ├── SharedMemoryReceiver.cpp # Shared-memory read loop with latest-frame semantics
+│   ├── NekoCamFilter.cpp       # Filter initialization & shared-memory ownership
 │   ├── NekoCamPin.cpp          # FillBuffer, media type negotiation, "No Media" screen
 │   └── NekoCamDriver.def       # DLL export definitions
 ├── tests/
 │   ├── CMakeLists.txt          # Test targets (GTest + MockProducer)
 │   ├── test_main.cpp           # Unit tests for FrameBuffer & FormatConverter
-│   └── mock_producer.cpp       # Simulated frame producer (sends NV12 over pipe)
+│   └── mock_producer.cpp       # Simulated frame producer (publishes NV12 over shared memory)
 └── third_party/
     └── baseclasses/            # Microsoft DirectShow BaseClasses (strmbase)
 ```
@@ -106,20 +109,30 @@ After registration, "**NekoCam Virtual Camera**" will appear in any application'
 
 1. Register the driver (see above).
 2. Open OBS Studio (or any camera app) and select **NekoCam Virtual Camera**.
-3. Run the mock producer:
+3. Run the mock producer in the mode you want to test:
 
 ```powershell
-.\build\tests\Debug\NekoCamMockProducer.exe
+.\build\tests\Debug\NekoCamMockProducer.exe 720p30
+.\build\tests\Debug\NekoCamMockProducer.exe 1080p30
+.\build\tests\Debug\NekoCamMockProducer.exe 720p60
 ```
 
 You should see a moving red rectangle on a cycling blue background in OBS.
 
+The producer does not auto-switch based on the media type chosen by the consumer app. Start the producer in the same mode you expect the app to negotiate.
+
 ### Integration with Your Own Producer
 
-Send raw **NV12** frames (1280×720, `width * height * 3 / 2` bytes per frame) to the Named Pipe:
+Publish raw **NV12** frames in one of the supported modes (`1280x720@30`, `1920x1080@30`, `1280x720@60`) to the shared-memory mapping:
 
 ```
-\\.\pipe\NekoCamPipe
+Local\NekoCam.FrameBuffer
+```
+
+Signal the auto-reset event after each committed frame:
+
+```
+Local\NekoCam.FrameReady
 ```
 
 **NV12 Layout** (for a single frame):
@@ -127,7 +140,7 @@ Send raw **NV12** frames (1280×720, `width * height * 3 / 2` bytes per frame) t
 [Y plane: width × height bytes] [UV plane: width × height/2 bytes (interleaved U,V)]
 ```
 
-The driver will automatically display a "**NekoCam: No Media Connected**" placeholder screen when no producer is connected.
+The driver keeps the last valid frame when the producer stalls or disconnects, and only displays the "**NekoCam: No Media Connected**" placeholder before any valid frame has ever been published.
 
 ## Testing
 
@@ -140,7 +153,8 @@ cmake --build build --config Debug
 **Test Coverage:**
 | Suite | Tests | What it verifies |
 |-------|-------|------------------|
-| `FrameBufferTest` | 2 | Initialization, write/read/clear lifecycle, persistent frame retention |
+| `FrameBufferTest` | 5 | Initialization, persistent frame retention, invalid-write protection, dynamic layout handling |
+| `SharedMemoryProtocolTest` | 2 | Dynamic layout validation for supported modes |
 | `FormatConverterTest` | 3 | ARGB→I420, ARGB→NV12, ARGB→YUY2 color accuracy (BT.601 tolerances) |
 
 Memory leak detection is enabled automatically via MSVC CRT debug heap (`_CrtSetDbgFlag`).
@@ -155,9 +169,9 @@ Memory leak detection is enabled automatically via MSVC CRT debug heap (`_CrtSet
 
 ## Key Design Decisions
 
-- **NV12 as IPC format**: Reduces Named Pipe bandwidth by **62.5%** compared to ARGB (1.5 vs 4 bytes/pixel). Most hardware decoders output NV12 natively.
+- **NV12 as IPC format**: Reduces shared-memory bandwidth by **62.5%** compared to ARGB (1.5 vs 4 bytes/pixel). Most hardware decoders output NV12 natively.
 - **Zero-copy fast path**: When OBS requests NV12 (its preferred format), the driver performs a straight `memcpy` — no CPU-intensive color conversion needed.
-- **Persistent frame buffer**: The last received frame is retained until explicitly cleared, preventing flickering when producer/consumer frame rates drift.
+- **Latest committed frame semantics**: The driver only replaces its cache with fully committed frames and keeps the previous valid frame if the producer stalls.
 - **Static CRT linking** (`/MT`): The `.ax` file runs independently without requiring Visual C++ Redistributable packages.
 
 ## License

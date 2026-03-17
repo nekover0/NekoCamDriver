@@ -3,7 +3,7 @@ add_library(NekoCamDriver SHARED
     NekoCamFilter.cpp
     NekoCamPin.cpp
     FrameBuffer.cpp
-    NamedPipeReceiver.cpp
+    SharedMemoryReceiver.cpp
     FormatConverter.cpp
     NekoCamDriver.def
 )
