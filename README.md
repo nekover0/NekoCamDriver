@@ -31,6 +31,42 @@ A lightweight DirectShow virtual camera driver for Windows that receives video f
 
 **Supported modes:** `1280x720@30`, `1920x1080@30`, `1280x720@60`
 
+### Frame Pipeline
+
+Frames travel through five stages inside the driver from the moment the producer writes to shared memory to the moment the consumer application receives the sample:
+
+1. **Producer → Shared Memory** — The producer writes a raw NV12 frame into one of three ring-buffer slots in `Local\NekoCam.FrameBuffer`. It uses a sequence-number handshake (odd = write-in-progress, even = write-complete) to guard against torn reads, then fires the auto-reset event `Local\NekoCam.FrameReady`.
+
+2. **SharedMemoryReceiver** — A background driver thread waits on the event (100 ms timeout). It validates the header layout, then performs a double-checked sequence load: reads `startSequence`, copies the payload, reads `endSequence`; if they differ or are odd the frame is discarded and the loop retries. On success it calls `FrameBuffer::WriteFrame()`.
+
+3. **FrameBuffer** — A mutex-protected buffer holds the latest committed NV12 frame and its metadata (timestamp, sequence, frame duration). If the producer stalls the last valid frame is kept; after ~10 seconds of no heartbeat the cache is cleared and the placeholder is shown instead.
+
+4. **NekoCamPin::FillBuffer()** — For every frame the consumer requests, the pin reads from `FrameBuffer` and either delivers the raw NV12 bytes directly (zero-copy fast path) or converts on the fly:
+   - **I420** → `libyuv::NV12ToI420` (de-interleave UV planes)
+   - **YUY2** → two-step `NV12 → I420 → YUY2` via libyuv
+   
+   If no valid frame is available it renders a "NekoCam: No Media Connected" placeholder in the requested format.
+
+5. **Consumer Application** — The DirectShow sample is timestamped (aligned to the producer's clock when available, otherwise derived from frame count × frame duration) and delivered at the negotiated rate to OBS Studio, Discord, Zoom, etc.
+
+```
+Producer  ──(shared memory write + SetEvent)──>  SharedMemoryReceiver (thread)
+              [sequence handshake + validation]
+                         │
+                         ▼
+                    FrameBuffer  (mutex-guarded NV12 cache)
+                         │
+                         ▼
+              NekoCamPin::FillBuffer()  (format conversion if needed)
+                         │
+              ┌──────────┼──────────┐
+              NV12      I420       YUY2
+          (zero-copy) (libyuv)  (libyuv)
+              └──────────┼──────────┘
+                         ▼
+               Consumer App (OBS / Discord / Zoom …)
+```
+
 ## Project Structure
 
 ```
