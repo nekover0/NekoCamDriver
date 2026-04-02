@@ -30,8 +30,8 @@ struct AdvertisedMediaType {
 };
 
 constexpr std::array<VideoMode, 3> kSupportedModes = {{
-    {1280, 720, 333333},
     {1920, 1080, 333333},
+    {1280, 720, 333333},
     {1280, 720, 166667},
 }};
 
@@ -138,7 +138,7 @@ bool TryGetAdvertisedMediaType(long width, long height, REFERENCE_TIME avgTimePe
 
 CVCamPin::CVCamPin(HRESULT* phr, CSource* pFilter, LPCWSTR pName)
     : CSourceStream(NAME("NekoCam Virtual Camera Pin"), phr, pFilter, pName) {
-    EnsurePlaceholderFrame(1280, 720, L"No input connected");
+    EnsurePlaceholderFrame(1920, 1080, L"No input connected");
     GetMediaType(0, &m_mt);
 }
 
