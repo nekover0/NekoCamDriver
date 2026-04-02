@@ -25,6 +25,7 @@ public:
     size_t GetHeight() const { return m_height; }
     size_t GetBufferSize() const { return m_buffer.size(); }
     uint64_t GetFrameDuration100ns() const { return m_frameDuration100ns; }
+    bool HasValidFrame() const { return m_has_valid_frame; }
 
 private:
     std::atomic<size_t> m_width;

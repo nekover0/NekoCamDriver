@@ -153,46 +153,6 @@ void CVCamPin::ResetTimingState() {
     m_lastSampleStart = 0;
 }
 
-void CVCamPin::CaptureBufferedModeAsPending() {
-    auto* pvi = reinterpret_cast<VIDEOINFOHEADER*>(m_mt.Format());
-    if (pvi == nullptr) {
-        return;
-    }
-
-    CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
-    auto fb = pFilter->GetFrameBuffer();
-    const long bufferedWidth = static_cast<long>(fb->GetWidth());
-    const long bufferedHeight = static_cast<long>(fb->GetHeight());
-    const REFERENCE_TIME bufferedFrameDuration = static_cast<REFERENCE_TIME>(fb->GetFrameDuration100ns());
-    const bool modeChanged = bufferedWidth > 0 && bufferedHeight > 0 && bufferedFrameDuration > 0 &&
-                             (bufferedWidth != pvi->bmiHeader.biWidth || bufferedHeight != pvi->bmiHeader.biHeight ||
-                              bufferedFrameDuration != pvi->AvgTimePerFrame);
-
-    if (!modeChanged) {
-        return;
-    }
-
-    m_pendingModeWidth = bufferedWidth;
-    m_pendingModeHeight = bufferedHeight;
-    m_pendingModeFrameDuration = bufferedFrameDuration;
-}
-
-void CVCamPin::ApplyPendingModeIfInactive() {
-    if (m_pFilter->IsActive()) {
-        return;
-    }
-
-    if (m_pendingModeWidth <= 0 || m_pendingModeHeight <= 0 || m_pendingModeFrameDuration <= 0) {
-        return;
-    }
-
-    if (SUCCEEDED(ApplyModeAsCurrentFormat(m_pendingModeWidth, m_pendingModeHeight, m_pendingModeFrameDuration))) {
-        m_pendingModeWidth = 0;
-        m_pendingModeHeight = 0;
-        m_pendingModeFrameDuration = 0;
-    }
-}
-
 void CVCamPin::LogCurrentMediaType(const char* stage, long bufferCount, long bufferSize) const {
     const auto* pvi = reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.Format());
     if (pvi == nullptr) {
@@ -257,15 +217,11 @@ HRESULT STDMETHODCALLTYPE CVCamPin::SetFormat(AM_MEDIA_TYPE* pmt) {
 
     m_mt = mt;
     ResetTimingState();
-    m_pendingModeWidth = 0;
-    m_pendingModeHeight = 0;
-    m_pendingModeFrameDuration = 0;
     LogCurrentMediaType("SetFormat");
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CVCamPin::GetFormat(AM_MEDIA_TYPE** ppmt) {
-    ApplyPendingModeIfInactive();
     *ppmt = CreateMediaType(&m_mt);
     return S_OK;
 }
@@ -380,17 +336,23 @@ void CVCamPin::EnsurePlaceholderFrame(int width, int height, const wchar_t* text
 HRESULT CVCamPin::GetMediaType(int iPosition, CMediaType* pmt) {
     if (iPosition < 0) return E_INVALIDARG;
 
-    ApplyPendingModeIfInactive();
-
     std::array<int, kSupportedModes.size()> modeOrder = {0, 1, 2};
-    const auto* currentVideoInfo = reinterpret_cast<const VIDEOINFOHEADER*>(m_mt.Format());
-    if (currentVideoInfo != nullptr) {
-        for (size_t modeIndex = 0; modeIndex < kSupportedModes.size(); ++modeIndex) {
-            if (kSupportedModes[modeIndex].width == currentVideoInfo->bmiHeader.biWidth &&
-                kSupportedModes[modeIndex].height == currentVideoInfo->bmiHeader.biHeight &&
-                kSupportedModes[modeIndex].avgTimePerFrame == currentVideoInfo->AvgTimePerFrame) {
-                std::swap(modeOrder[0], modeOrder[modeIndex]);
-                break;
+    
+    CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
+    auto fb = pFilter->GetFrameBuffer();
+    if (fb) {
+        const long currentWidth = static_cast<long>(fb->GetWidth());
+        const long currentHeight = static_cast<long>(fb->GetHeight());
+        const REFERENCE_TIME currentFrameDuration = static_cast<REFERENCE_TIME>(fb->GetFrameDuration100ns());
+        
+        if (currentWidth > 0 && currentHeight > 0) {
+            for (size_t modeIndex = 0; modeIndex < kSupportedModes.size(); ++modeIndex) {
+                if (kSupportedModes[modeIndex].width == currentWidth &&
+                    kSupportedModes[modeIndex].height == currentHeight &&
+                    (currentFrameDuration == 0 || kSupportedModes[modeIndex].avgTimePerFrame == currentFrameDuration)) {
+                    std::swap(modeOrder[0], modeOrder[modeIndex]);
+                    break;
+                }
             }
         }
     }
@@ -459,38 +421,6 @@ HRESULT CVCamPin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* 
     return S_OK;
 }
 
-HRESULT CVCamPin::ApplyModeAsCurrentFormat(long width, long height, REFERENCE_TIME avgTimePerFrame) {
-    AdvertisedMediaType advertisedMediaType = {};
-    if (!TryGetAdvertisedMediaType(width, height, avgTimePerFrame, m_mt.subtype, &advertisedMediaType)) {
-        return VFW_E_TYPE_NOT_ACCEPTED;
-    }
-
-    CMediaType requestedType;
-    HRESULT hr = GetMediaType(0, &requestedType);
-    if (FAILED(hr)) {
-        return hr;
-    }
-
-    VIDEOINFOHEADER* requestedVideoInfo = reinterpret_cast<VIDEOINFOHEADER*>(requestedType.Format());
-    if (requestedVideoInfo == nullptr) {
-        return E_UNEXPECTED;
-    }
-
-    requestedType.SetSubtype(advertisedMediaType.subtype);
-    requestedVideoInfo->bmiHeader.biWidth = width;
-    requestedVideoInfo->bmiHeader.biHeight = height;
-    requestedVideoInfo->AvgTimePerFrame = avgTimePerFrame;
-    requestedVideoInfo->bmiHeader.biBitCount = advertisedMediaType.bitCount;
-    requestedVideoInfo->bmiHeader.biCompression = advertisedMediaType.compression;
-    requestedVideoInfo->bmiHeader.biSizeImage = CalculateImageSize(advertisedMediaType);
-    requestedType.SetSampleSize(requestedVideoInfo->bmiHeader.biSizeImage);
-
-    m_mt = requestedType;
-    ResetTimingState();
-    EnsurePlaceholderFrame(width, height, L"No input connected");
-    LogCurrentMediaType("ApplyPendingMode");
-    return S_OK;
-}
 
 HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     long cbData;
@@ -503,8 +433,6 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
     const int width = pvi->bmiHeader.biWidth;
     const int height = pvi->bmiHeader.biHeight;
     const REFERENCE_TIME frameDuration = pvi->AvgTimePerFrame;
-
-    CaptureBufferedModeAsPending();
 
     CVCamFilter* pFilter = static_cast<CVCamFilter*>(m_pFilter);
     auto fb = pFilter->GetFrameBuffer();
@@ -546,11 +474,8 @@ HRESULT CVCamPin::FillBuffer(IMediaSample* pSample) {
                                         dst_yuy2, dst_stride_yuy2, width, height);
         }
     } else {
-        const bool hasPendingModeChange = m_pendingModeWidth > 0 && m_pendingModeHeight > 0 &&
-                                          m_pendingModeFrameDuration > 0;
-        EnsurePlaceholderFrame(
-            width, height,
-            hasPendingModeChange ? L"Resolution changed, please change the resolution" : L"No input connected");
+        const bool isUninitialized = !fb || !fb->HasValidFrame();
+        EnsurePlaceholderFrame(width, height, isUninitialized ? L"No input connected" : L"Wrong resolution");
 
         if (subtype == MEDIASUBTYPE_NV12) {
             std::memcpy(pData, m_noMediaFrame.data(), cbData);
